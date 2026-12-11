@@ -3,6 +3,14 @@
 Eine Android-App, die eine iPhone-ähnliche **Dynamische Insel** um die Frontkamera legt.
 Die Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
 
+**Neu in 1.5:**
+- **Alle Benachrichtigungen in der Insel:** Alles, was in der Benachrichtigungsleiste steht, sammelt sich jetzt gestapelt in der Insel. Neue Meldungen klappen wie bisher kurz auf und rutschen danach in den Stapel. Kompakt zeigt die Insel das Bild der neuesten Meldung und die Anzahl. Aufgeklappt steht die neueste groß oben, darunter die nächsten als Zeilen mit Uhrzeit („jetzt“, „6 Min.“, „17:53“). Was nicht mehr passt, steht als „+N weitere“ darunter.
+- **Zur Seite wischen löscht:** Eine Benachrichtigung nach **links oder rechts** wischen. Sie folgt dem Finger, und dahinter erscheint ein rotes „Löschen“. Nach gut einem Drittel der Breite oder mit einem schnellen Wisch ist sie weg, auch aus der Android-Leiste, und die nächste rückt nach. Das klappt auch bei neu aufgeklappten Meldungen und bei der Benachrichtigungs-Zeile unter Musik oder Timer. **„Alle löschen“** räumt den ganzen Stapel ab. Antippen öffnet die App.
+- **Mit anderen Aktivitäten:** Läuft Musik oder ein Timer, sitzen die Benachrichtigungen als Blase mit roter Zahl daneben. Aufgeklappt bilden sie eine eigene Zeile. Ein Tipp darauf holt sie groß nach oben.
+- **Sperrbildschirm:** Private Inhalte zeigt die Insel nur als „Neue Benachrichtigung · Zum Anzeigen entsperren“.
+- **„Notiz“ soll direkt eine neue Notiz öffnen:** Samsung Notes hat dafür keinen offiziellen Befehl. Die App liest deshalb auf dem Handy aus, welche Einstiege Samsung Notes selbst anbietet, also die Verknüpfungen beim langen Drücken aufs App-Symbol und die eigenen Schreib-Fenster, und nimmt den passendsten. Klappt es nicht auf Anhieb, kannst du unter **„Notiz öffnet …“** jeden gefundenen Einstieg antippen und ausprobieren. Der gewählte wird gespeichert.
+- Hochschieben schließt jetzt auch hohe Stapel schon nach 48 dp.
+
 **Neu in 1.4:**
 - **Wie beim iPhone 18 Pro:** Die Insel ist im Ruhezustand rund ein Viertel schmaler (74 statt 96 dp), und es laufen **bis zu drei Aktivitäten gleichzeitig**. Die wichtigste steht in der Insel, die zweite als Blase rechts, die dritte als Blase links.
 - **Alle Apps:** Jede App mit einer laufenden, sichtbaren Meldung kann jetzt in die Insel, zum Beispiel Lieferung, Fahrdienst, Training oder Spielstand, nicht mehr nur Anrufe, Timer und Downloads. Unter *Apps in der Insel* stellst du pro App ein: **Automatisch**, **Immer zeigen** (auch leise Hintergrund-Meldungen) oder **Aus** (gar nichts, auch keine Pop-ups).
@@ -41,11 +49,12 @@ Die Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
 | 🎙 Idee aufnehmen | rote Wellenform + Aufnahmezeit | große Zeit, Wellenform, *Pause* / *Fertig* |
 | 📦 Jede andere App (Lieferung, Fahrt, Training …) | App-Symbol + Kurztext | Titel, Text und Knöpfe der Meldung |
 | ✏️ Schnellzugriff (wenn nichts los ist) | – | Kacheln *Notiz* (Samsung Notes) und *Idee* (Sprachaufnahme), letzte Idee anhören |
+| 📬 Alle Benachrichtigungen (Stapel) | Bild der neuesten + Anzahl | neueste groß, weitere als Zeilen, „Alle löschen“; **nach links/rechts wischen löscht** |
 | 🗂 Mehrere gleichzeitig | wichtigste in der Insel, zweite als Blase rechts, dritte als Blase links | alle untereinander: die wichtigste groß, weitere als Zeile (Musik mit ⏯), darunter *Notiz* / *Idee aufnehmen* |
 
-Reihenfolge im Stapel: eingehender Anruf > Sprachaufnahme > laufender Anruf > Timer/Stoppuhr > Navigation/Live-Updates > andere Apps > Musik (läuft) > Download > Musik (pausiert).
+Reihenfolge im Stapel: eingehender Anruf > Sprachaufnahme > laufender Anruf > Timer/Stoppuhr > Navigation/Live-Updates > andere Apps > Musik (läuft) > Download > Benachrichtigungen > Musik (pausiert).
 
-**Gesten:** Antippen oder **nach unten ziehen** klappt die Insel auf · **nach oben schieben** klappt sie zu (beides folgt dem Finger) · **leere Insel** runterziehen, zur Seite **wegschnippen**, antippen oder lange drücken → Schnellzugriff mit Notiz & Idee · **neben** der Insel nach unten wischen öffnet die Benachrichtigungsleiste · außerhalb tippen schließt.
+**Gesten:** Antippen oder **nach unten ziehen** klappt die Insel auf · **nach oben schieben** klappt sie zu (beides folgt dem Finger) · aufgeklappt eine **Benachrichtigung nach links oder rechts wischen** löscht sie · **leere Insel** runterziehen, zur Seite **wegschnippen**, antippen oder lange drücken → Schnellzugriff mit Notiz & Idee · **neben** der Insel nach unten wischen öffnet die Benachrichtigungsleiste · außerhalb tippen schließt.
 
 Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Daten verschickt. Auch Sprachaufnahmen bleiben nur auf dem Handy. Das Mikrofon ist ausschließlich aktiv, während die Insel rot „Idee wird aufgenommen“ zeigt. Auf dem Sperrbildschirm zeigt sie nur „Neue Benachrichtigung“ statt des Inhalts.
 
@@ -73,6 +82,8 @@ Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Date
 - **Doppelte Pop-ups:** Android zeigt neue Nachrichten zusätzlich als eigenes Pop-up. Wer nur die Insel möchte, kann Pop-ups pro App abschalten
   (Einstellungen → Benachrichtigungen → App-Benachrichtigungen → App → „Als Pop-up anzeigen“ aus) oder in der Insel-App „Neue Benachrichtigungen“ ausschalten.
 - **Insel verschwindet nie / ist nie zu sehen?** Testweise „Bei offener Benachrichtigungsleiste“ und „Im Vollbild“ unter *Ausblenden* ausschalten.
+- **„Notiz“ öffnet nur die Notizliste?** Unter *Was die Insel anzeigt* → **„Notiz öffnet …“** die gefundenen Einstiege von Samsung Notes der Reihe nach antippen, bis sich eine neue, leere Notiz öffnet. Dieser Einstieg bleibt gespeichert.
+- **Lieber keinen Benachrichtigungs-Stapel?** Unter *Was die Insel anzeigt* „Alle Benachrichtigungen stapeln“ ausschalten. Dann klappen neue Meldungen nur kurz auf wie bisher.
 - **Zu viel in der Insel?** Unter *Apps in der Insel* die App auf **Aus** stellen. **Fehlt eine App?** Auf **Immer zeigen** stellen.
 - **Schnellzugriff stört beim Runterziehen der Benachrichtigungsleiste?** Er reagiert nur direkt auf der Kamera-Pille. Wer ihn nicht möchte, schaltet unter *Was die Insel anzeigt* „Schnellzugriff in der leeren Insel“ aus.
 - **Akku:** Die Insel zeichnet nur, wenn sich etwas bewegt. Bei ausgeschaltetem Bildschirm ist sie inaktiv.
@@ -89,6 +100,7 @@ Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Date
 | `LivePolicy.kt` | Entscheidet, welche laufende Meldung einer App in die Insel kommt (Kategorie, Wichtigkeit, System-App?) und mit welcher Priorität. Berücksichtigt die Einstellung pro App. |
 | `RecorderService.kt` / `RecordActivity.kt` | Sprachaufnahme als Vordergrund-Dienst (Mikrofon, AAC 128 kbit/s) über `MediaStore` nach *Recordings/Ideen*. Gestartet wird über eine unsichtbare Aktivität, weil Android das Mikrofon nur freigibt, wenn die App beim Start sichtbar ist. |
 | `AppsActivity.kt` | Liste aller Apps mit Suche und Modus pro App. |
+| `NotesLauncher.kt` / `NotesActivity.kt` | Findet die Einstiege von Samsung Notes für eine neue Notiz: liest die Verknüpfungen (`shortcuts.xml`) und das Manifest der App direkt auf dem Handy. Dazu eine Auswahlseite, auf der man den Einstieg selbst festlegt. |
 | `MainActivity.kt` | Einrichtung, Schieberegler, Schalter, Test-Knöpfe. |
 
 Keine Bibliotheken außer dem Android-SDK → APK ist ~150 KB groß.

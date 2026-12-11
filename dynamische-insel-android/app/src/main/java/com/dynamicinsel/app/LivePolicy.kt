@@ -50,6 +50,26 @@ object LivePolicy {
         }
     }
 
+    /** Priorität des Benachrichtigungs-Stapels: über pausierter Musik, unter Downloads. */
+    const val NOTIFICATIONS_PRIORITY = 45
+
+    /**
+     * Kommt eine (nicht laufende) Benachrichtigung in den Stapel der Insel? Ja für alles, was in der
+     * Benachrichtigungsleiste steht und sich wegwischen lässt – außer Musik-Playern, Gruppen-
+     * Zusammenfassungen (deren Einzelmeldungen kommen schon) und Apps, die auf „Aus“ stehen.
+     */
+    fun stackable(
+        clearable: Boolean,
+        ongoing: Boolean,
+        groupSummary: Boolean,
+        media: Boolean,
+        importance: Int,
+        hasContent: Boolean,
+        suspended: Boolean,
+        mode: Int,
+    ): Boolean = mode != MODE_OFF && clearable && !ongoing && !groupSummary && !media && !suspended &&
+        hasContent && importance > NotificationManager.IMPORTANCE_NONE
+
     fun priority(kind: LiveKind, explicit: Boolean): Int = when (kind) {
         LiveKind.CALL_INCOMING -> 100
         LiveKind.RECORDING -> 95

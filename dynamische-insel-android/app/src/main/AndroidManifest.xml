@@ -46,6 +46,11 @@
             android:exported="false"
             android:label="Apps in der Insel" />
 
+        <activity
+            android:name=".NotesActivity"
+            android:exported="false"
+            android:label="Notiz in der Insel" />
+
         <!-- Unsichtbar: fragt nach dem Mikrofon / startet die Aufnahme aus dem Vordergrund. -->
         <activity
             android:name=".RecordActivity"

@@ -73,7 +73,7 @@ class LiveInfo(
     val hasProgress get() = progressMax > 0 || indeterminate
 }
 
-/** Eine neue Benachrichtigung, die kurz ausgeklappt angezeigt wird. */
+/** Eine Benachrichtigung: kurz ausgeklappt (neu) und im Stapel der Insel. */
 class NoticeInfo(
     val key: String,
     val pkg: String,
@@ -87,7 +87,25 @@ class NoticeInfo(
     val local: (() -> Unit)? = null,
     /** Eigene Aktivität, die beim Antippen gestartet wird (z. B. Aufnahme anhören). */
     val launch: Intent? = null,
-)
+    val postTime: Long = System.currentTimeMillis(),
+    /** Inhalt ist privat → auf dem Sperrbildschirm nur [publicTitle]/[publicText] zeigen. */
+    val sensitive: Boolean = false,
+    val publicTitle: String? = null,
+    val publicText: String? = null,
+    /** App-Symbol (für den Sperrbildschirm, wenn [icon] ein Kontaktbild ist). */
+    val appIcon: Drawable? = null,
+) {
+    /** Version für den Sperrbildschirm (wird einmal erzeugt und dann wiederverwendet). */
+    val masked: NoticeInfo by lazy {
+        if (!sensitive) this else NoticeInfo(
+            key = key, pkg = pkg, appLabel = appLabel, icon = appIcon ?: icon.takeUnless { iconIsPerson },
+            iconIsPerson = false, title = publicTitle?.ifBlank { null } ?: "Neue Benachrichtigung",
+            text = publicText?.takeUnless { it.isBlank() || it == "Neue Benachrichtigung" } ?: "Zum Anzeigen entsperren",
+            contentIntent = contentIntent,
+            autoCancel = autoCancel, local = local, launch = launch, postTime = postTime,
+        )
+    }
+}
 
 /** Was in der Insel gerade zu sehen ist. */
 sealed interface Content {
@@ -97,6 +115,11 @@ sealed interface Content {
     class Charging(val level: Int) : Content
     class Ringer(val mode: Int) : Content
     class Notice(val n: NoticeInfo) : Content
+
+    /** Alle Benachrichtigungen aus der Leiste, neueste zuerst (gestapelt in der Insel). */
+    class Notices(val list: List<NoticeInfo>) : Content {
+        val newest: NoticeInfo get() = list.first()
+    }
 
     /** Schnellzugriff in der leeren Insel: Notiz & Sprachaufnahme. */
     data object Quick : Content
@@ -114,6 +137,7 @@ sealed interface Content {
         is Charging -> o is Charging
         is Ringer -> o is Ringer
         is Notice -> o is Notice && o.n.key == n.key
+        is Notices -> o is Notices
         is Quick -> o is Quick
         is Stack -> o is Stack && o.main.sameSlot(main)
     }

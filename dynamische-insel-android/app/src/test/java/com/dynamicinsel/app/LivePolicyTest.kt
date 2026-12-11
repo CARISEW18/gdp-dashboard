@@ -2,6 +2,7 @@ package com.dynamicinsel.app
 
 import android.app.NotificationManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -62,6 +63,31 @@ class LivePolicyTest {
         // "Aus" blendet alles aus, sogar Timer und Anrufe.
         assertNull(LivePolicy.kind(input(chrono = true, mode = LivePolicy.MODE_OFF)))
         assertNull(LivePolicy.kind(input(incoming = true, mode = LivePolicy.MODE_OFF)))
+    }
+
+    private fun stack(
+        clearable: Boolean = true, ongoing: Boolean = false, groupSummary: Boolean = false, media: Boolean = false,
+        importance: Int = NotificationManager.IMPORTANCE_LOW, hasContent: Boolean = true, suspended: Boolean = false,
+        mode: Int = LivePolicy.MODE_AUTO,
+    ) = LivePolicy.stackable(clearable, ongoing, groupSummary, media, importance, hasContent, suspended, mode)
+
+    @Test
+    fun everyNotificationInTheShadeIsStacked() {
+        // Auch leise (lautlose) Benachrichtigungen stehen in der Leiste → in den Stapel.
+        assertTrue(stack())
+        assertTrue(stack(importance = NotificationManager.IMPORTANCE_MIN))
+        assertTrue(stack(importance = NotificationManager.IMPORTANCE_HIGH, mode = LivePolicy.MODE_ALWAYS))
+        // Nicht: laufende, nicht wegwischbare, Musik-Player, Gruppen-Zusammenfassung, leere, "Aus".
+        assertFalse(stack(ongoing = true))
+        assertFalse(stack(clearable = false))
+        assertFalse(stack(media = true))
+        assertFalse(stack(groupSummary = true))
+        assertFalse(stack(hasContent = false))
+        assertFalse(stack(suspended = true))
+        assertFalse(stack(importance = NotificationManager.IMPORTANCE_NONE))
+        assertFalse(stack(mode = LivePolicy.MODE_OFF))
+        // Stapel liegt über pausierter Musik (40), unter Downloads.
+        assertTrue(LivePolicy.NOTIFICATIONS_PRIORITY in 41 until LivePolicy.priority(LiveKind.PROGRESS, true))
     }
 
     @Test

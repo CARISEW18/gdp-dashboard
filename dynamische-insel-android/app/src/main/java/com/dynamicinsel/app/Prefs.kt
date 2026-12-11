@@ -29,6 +29,8 @@ class Prefs(context: Context) {
     val hideFullscreen get() = bool(HIDE_FULLSCREEN, false)
     /** Leere Insel runterziehen / wegschnippen → Notiz & Sprachaufnahme. */
     val showQuick get() = bool(SHOW_QUICK, true)
+    /** Alle Benachrichtigungen aus der Leiste sammeln sich in der Insel (wischen = löschen). */
+    val stackNotifications get() = bool(STACK_NOTIFICATIONS, true)
 
     /** Pro App: automatisch / immer zeigen / aus. */
     fun appMode(pkg: String) = sp.getInt(APP_MODE_PREFIX + pkg, LivePolicy.MODE_AUTO)
@@ -44,6 +46,16 @@ class Prefs(context: Context) {
     val lastRecordingAt get() = sp.getLong(LAST_REC_AT, 0L)
     fun putLastRecording(uri: String, durationMs: Long, at: Long) =
         sp.edit().putString(LAST_REC_URI, uri).putLong(LAST_REC_MS, durationMs).putLong(LAST_REC_AT, at).apply()
+
+    /** Selbst gewählter Einstieg für "Notiz" (Intent als URI), null = automatisch. */
+    val notesChoice get() = sp.getString(NOTES_CHOICE, null)
+    val notesChoiceLabel get() = sp.getString(NOTES_CHOICE_LABEL, null)
+    fun setNotesChoice(uri: String?, label: String?) {
+        val e = sp.edit()
+        if (uri == null) e.remove(NOTES_CHOICE).remove(NOTES_CHOICE_LABEL)
+        else e.putString(NOTES_CHOICE, uri).putString(NOTES_CHOICE_LABEL, label)
+        e.apply()
+    }
 
     fun put(key: String, value: Int) = sp.edit().putInt(key, value).apply()
     fun put(key: String, value: Boolean) = sp.edit().putBoolean(key, value).apply()
@@ -68,6 +80,9 @@ class Prefs(context: Context) {
         const val LAST_REC_URI = "last_rec_uri"
         const val LAST_REC_MS = "last_rec_ms"
         const val LAST_REC_AT = "last_rec_at"
+        const val STACK_NOTIFICATIONS = "stack_notifications"
+        const val NOTES_CHOICE = "notes_choice"
+        const val NOTES_CHOICE_LABEL = "notes_choice_label"
         const val DEFAULT_WIDTH = 74
         const val DEFAULT_HEIGHT = 32
     }

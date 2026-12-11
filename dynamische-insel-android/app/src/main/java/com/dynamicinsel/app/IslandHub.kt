@@ -14,6 +14,8 @@ object IslandHub {
         fun onNoticeRemoved(key: String)
         fun onTransient(content: Content)
         fun onOpenQuick() {}
+        /** Alle Benachrichtigungen der Leiste, neueste zuerst. */
+        fun onNotificationsChanged(list: List<NoticeInfo>) {}
     }
 
     var listener: Listener? = null
@@ -21,6 +23,7 @@ object IslandHub {
             field = value
             value?.onMediaChanged(media)
             value?.onLivesChanged(lives.values.toList())
+            value?.onNotificationsChanged(notifications())
         }
 
     /** true, solange die Bedienungshilfe (Overlay) läuft. */
@@ -48,7 +51,29 @@ object IslandHub {
     }
 
     /** Apps, die gerade etwas in der Insel zeigen. */
-    fun livePackages(): Set<String> = lives.values.map { it.pkg }.toSet() + listOfNotNull(media?.pkg)
+    fun livePackages(): Set<String> =
+        lives.values.map { it.pkg }.toSet() + listOfNotNull(media?.pkg) + stacked.values.map { it.pkg }
+
+    // ---------------------------------------------------------------- Benachrichtigungs-Stapel
+
+    private val stacked = LinkedHashMap<String, NoticeInfo>()
+
+    fun notifications(): List<NoticeInfo> = stacked.values.sortedByDescending { it.postTime }
+
+    fun putNotification(n: NoticeInfo) {
+        stacked[n.key] = n
+        listener?.onNotificationsChanged(notifications())
+    }
+
+    fun removeNotification(key: String) {
+        if (stacked.remove(key) != null) listener?.onNotificationsChanged(notifications())
+    }
+
+    fun clearNotifications() {
+        if (stacked.isEmpty()) return
+        stacked.clear()
+        listener?.onNotificationsChanged(emptyList())
+    }
 
     fun removeLive(key: String) {
         if (lives.remove(key) != null) listener?.onLivesChanged(lives.values.toList())

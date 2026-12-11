@@ -60,6 +60,7 @@ class IslandRenderTest {
         var notes = 0
         var recordings = 0
         var launched = 0
+        val dismissed = ArrayList<String>()
         override fun requestDisplayHeight(height: Int) { h = height }
         override fun requestTouchArea(area: Rect?) { touchArea = area?.let { Rect(it) } }
         override fun openNotificationShade() { shadeOpened++ }
@@ -67,6 +68,7 @@ class IslandRenderTest {
         override fun openNotes() { notes++ }
         override fun startRecording() { recordings++ }
         override fun launch(intent: android.content.Intent) { launched++ }
+        override fun dismissNotifications(keys: List<String>) { dismissed += keys }
     }
 
     private lateinit var host: FakeHost
@@ -287,6 +289,43 @@ class IslandRenderTest {
         touch(MotionEvent.ACTION_UP, x, y)
     }
 
+    /** Benachrichtigung aus der Leiste (für den Stapel). */
+    private fun msg(key: String, app: String, title: String, text: String, agoMin: Int, color: Int,
+                    person: String? = null, sensitive: Boolean = false) = NoticeInfo(
+        key = key, pkg = "demo.$key", appLabel = app,
+        icon = if (person != null) person(person, color) else appIcon(color), iconIsPerson = person != null,
+        title = title, text = text, contentIntent = null, autoCancel = true,
+        postTime = System.currentTimeMillis() - agoMin * 60_000L, sensitive = sensitive, appIcon = appIcon(color),
+    )
+
+    private fun inbox() = listOf(
+        msg("n1", "Messenger", "Lena", "Bist du heute Abend dabei? Wir treffen uns um 19 Uhr beim Italiener am Markt.", 0, 0xFF34C759.toInt(), person = "L"),
+        msg("n2", "Paketdienst", "Paket kommt heute", "Zustellung zwischen 14 und 16 Uhr", 6, 0xFFFF9F0A.toInt()),
+        msg("n3", "Mail", "Jonas Berger", "Unterlagen für Montag", 42, 0xFF0A84FF.toInt(), person = "J"),
+        msg("n4", "Kalender", "Zahnarzt morgen", "9:30 Uhr · Praxis am Park", 130, 0xFFFF453A.toInt()),
+        msg("n5", "Bank", "Gutschrift erhalten", "Auf deinem Konto ist Geld eingegangen.", 60 * 26, 0xFF5E5CE6.toInt()),
+        msg("n6", "Wetter", "Regen ab 17 Uhr", "Schirm nicht vergessen", 60 * 30, 0xFF64D2FF.toInt()),
+    )
+
+    /** Seitlich über eine Benachrichtigung wischen (dist < 0 = nach links). */
+    private fun swipeSideways(y: Float, dist: Float, steps: Int = 8, lift: Boolean = true, perStep: () -> Unit = { idle(16) }) {
+        scene(0.25f)
+        val x0 = cx
+        touch(MotionEvent.ACTION_DOWN, x0, y)
+        var x = x0
+        for (i in 1..steps) {
+            perStep()
+            x = x0 + dist * i / steps
+            touch(MotionEvent.ACTION_MOVE, x, y + 2f)
+        }
+        if (lift) touch(MotionEvent.ACTION_UP, x, y + 2f)
+    }
+
+    private fun rectOf(key: String): android.graphics.RectF {
+        scene(0.25f)
+        return view.notificationRects.first { it.second == key }.first
+    }
+
     private fun notice() = NoticeInfo(
         key = "n1", pkg = "demo.chat", appLabel = "Messenger", icon = person("L", 0xFF34C759.toInt()), iconIsPerson = true,
         title = "Lena", text = "Bist du heute Abend dabei? Wir treffen uns um 19 Uhr beim Italiener am Markt.",
@@ -380,6 +419,109 @@ class IslandRenderTest {
         swipeUp(); idle(1500)
         view.onLivesChanged(emptyList()); view.onMediaChanged(null); idle(1500)
         IslandHub.clearLevels()
+    }
+
+    @Test
+    fun notificationsStackAndSwipeAway() {
+        setup()
+        idle(1500)
+        view.onNotificationsChanged(inbox()); idle(1500); shot("22-benachrichtigungen")
+        assertEquals(IslandView.Shape.COMPACT, view.shape)
+        assertTrue((view.content as Content.Stack).main is Content.Notices)
+        tapIsland(); idle(1500); shot("23-benachrichtigungen-ausgeklappt")
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+
+        // Halb wischen und festhalten: Karte folgt dem Finger, dahinter „Löschen“.
+        val card = rectOf("n1")
+        swipeSideways(card.centerY(), -(slop + 260f), lift = false); idle(16); shot("24-wischen")
+        touch(MotionEvent.ACTION_CANCEL, cx, card.centerY())
+        idle(800)
+        assertTrue(host.dismissed.isEmpty())
+
+        // Langsam nur ein Stück → federt zurück, nichts gelöscht.
+        swipeSideways(card.centerY(), -(slop + 200f), perStep = { idle(40) }); idle(800)
+        assertTrue(host.dismissed.isEmpty())
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+
+        // Weit nach links → gelöscht, der Rest rückt nach.
+        swipeSideways(card.centerY(), -(slop + 520f), perStep = { idle(30) }); idle(800)
+        assertEquals(listOf("n1"), host.dismissed)
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        val left = ((view.content as Content.Stack).main as Content.Notices).list
+        assertEquals(listOf("n2", "n3", "n4", "n5", "n6"), left.map { it.key })
+
+        // Kurzer, schneller Wisch nach rechts auf einer Zeile reicht auch.
+        val row = rectOf("n3")
+        swipeSideways(row.centerY(), slop + 70f, steps = 3, perStep = { idle(8) }); idle(800)
+        assertEquals(listOf("n1", "n3"), host.dismissed)
+
+        // Hochschieben schließt weiterhin.
+        swipeUp(); idle(1500)
+        assertEquals(IslandView.Shape.COMPACT, view.shape)
+
+        // „Alle löschen“ → leer.
+        tapIsland(); idle(1500); scene(0.25f)
+        val all = view.clearAllRect
+        tapAt(all.centerX(), all.centerY()); idle(1500)
+        assertEquals(listOf("n1", "n3", "n2", "n4", "n5", "n6"), host.dismissed)
+        assertEquals(IslandView.Shape.IDLE, view.shape)
+    }
+
+    @Test
+    fun newNotificationPopUpCanBeSwipedAway() {
+        setup()
+        idle(1500)
+        val n = inbox().first()
+        view.onNotificationsChanged(listOf(n))
+        view.onNotice(n); idle(1000)
+        assertTrue(view.content is Content.Notice)
+        val r = rectOf(n.key)
+        swipeSideways(r.centerY(), slop + 560f, perStep = { idle(30) }); idle(1500)
+        assertEquals(listOf(n.key), host.dismissed)
+        assertEquals(IslandView.Shape.IDLE, view.shape)
+    }
+
+    @Test
+    fun popUpTimesOutIntoTheStack() {
+        setup()
+        idle(1500)
+        val list = inbox().take(3)
+        view.onNotificationsChanged(list)
+        view.onNotice(list.first()); idle(1000)
+        assertTrue(view.content is Content.Notice)
+        idle(6000)
+        assertEquals(IslandView.Shape.COMPACT, view.shape)
+        assertEquals(3, (((view.content as Content.Stack).main) as Content.Notices).list.size)
+    }
+
+    @Test
+    fun notificationsNextToMusic() {
+        setup()
+        view.onMediaChanged(media())
+        view.onNotificationsChanged(inbox().take(3)); idle(1500); shot("25-musik-und-benachrichtigungen")
+        val stack = view.content as Content.Stack
+        assertTrue(stack.main is Content.Media)
+        assertTrue(stack.items[1] is Content.Notices)
+        tapIsland(); idle(1500); shot("26-musik-ausgeklappt-mit-benachrichtigungen")
+        // Zeile antippen → Benachrichtigungen groß oben.
+        val row = rectOf("n1")
+        tapAt(row.centerX(), row.centerY()); idle(1500); shot("27-benachrichtigungen-vorne")
+        assertTrue((view.content as Content.Stack).main is Content.Notices)
+        assertTrue(host.dismissed.isEmpty())
+    }
+
+    @Test
+    fun lockScreenHidesPrivateContent() {
+        setup()
+        view.setLocked(true)
+        val secret = msg("s1", "Messenger", "Lena", "Geheime Überraschung für Samstag", 1, 0xFF34C759.toInt(), person = "L", sensitive = true)
+        assertEquals("Neue Benachrichtigung", secret.masked.title)
+        assertEquals("Zum Anzeigen entsperren", secret.masked.text)
+        assertEquals("Messenger", secret.masked.appLabel)
+        view.onNotificationsChanged(listOf(secret, msg("s2", "Wetter", "Regen ab 17 Uhr", "Schirm nicht vergessen", 9, 0xFF64D2FF.toInt())))
+        idle(1500)
+        tapIsland(); idle(1500); shot("28-gesperrt")
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
     }
 
     @Test
@@ -594,6 +736,15 @@ class IslandRenderTest {
         pullDown(150f, steps = 14) { idle(FRAME_MS); frame() }
         lift(); rec(1600)
         swipeUp(); rec(900)
+        // Benachrichtigungen stapeln sich; aufklappen und eine zur Seite wegwischen
+        val list = inbox().take(4)
+        view.onNotificationsChanged(list); view.onNotice(list.first()); rec(1600)
+        swipeUp(); rec(900)
+        tapIsland(); rec(1300)
+        val card = rectOf("n1")
+        swipeSideways(card.centerY(), -(slop + 640f), steps = 16, lift = false) { idle(FRAME_MS); frame() }
+        touch(MotionEvent.ACTION_UP, cx - slop - 640f, card.centerY() + 2f); rec(1200)
+        swipeUp(); rec(1200)
     }
 
     @Test

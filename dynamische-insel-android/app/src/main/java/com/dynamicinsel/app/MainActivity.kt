@@ -79,6 +79,8 @@ class MainActivity : Activity() {
         val show = findViewById<LinearLayout>(R.id.cardShow)
         appsRow = addLinkRow(show, "Apps in der Insel", "") { startActivity(Intent(this, AppsActivity::class.java)) }
         addSwitch(show, "Schnellzugriff in der leeren Insel", "Runterziehen oder wegschnippen: Notiz (Samsung Notes) & Idee aufnehmen", Prefs.SHOW_QUICK, true)
+        notesRow = addLinkRow(show, "Notiz öffnet …", "") { startActivity(Intent(this, NotesActivity::class.java)) }
+        addSwitch(show, "Alle Benachrichtigungen stapeln", "Sammeln sich in der Insel · nach links oder rechts wischen löscht", Prefs.STACK_NOTIFICATIONS, true)
         addSwitch(show, "Neue Benachrichtigungen", "Kurz ausgeklappt mit Absender und Text", Prefs.SHOW_NOTIFICATIONS, true)
         addSwitch(show, "Musik & Medien", "Cover, Equalizer und Steuerung", Prefs.SHOW_MEDIA, true)
         addSwitch(show, "Anrufe, Timer & Live-Aktivitäten", "Anrufdauer, Countdown, Navigation, Downloads", Prefs.SHOW_LIVE, true)
@@ -146,6 +148,7 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btnMic).visibility = if (mic) View.GONE else View.VISIBLE
         val off = prefs.appModeCount(LivePolicy.MODE_OFF)
         val always = prefs.appModeCount(LivePolicy.MODE_ALWAYS)
+        notesRow?.text = prefs.notesChoiceLabel?.let { "Samsung Notes: $it" } ?: "Automatisch – neue Notiz in Samsung Notes"
         appsRow?.text = buildString {
             append("Alle Apps")
             if (off > 0) append(" · $off aus")
@@ -188,6 +191,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- Bausteine
 
     private var appsRow: TextView? = null
+    private var notesRow: TextView? = null
 
     /** Zeile mit Pfeil, die eine weitere Seite öffnet; gibt die Unterzeile zurück. */
     private fun addLinkRow(parent: LinearLayout, label: String, hint: String, onClick: () -> Unit): TextView {
@@ -294,21 +298,31 @@ class MainActivity : Activity() {
         return false
     }
 
+    private var testNoticeNo = 0
+
+    /** Test-Nachricht: kurz ausgeklappt und danach im Stapel (mehrmals drücken = mehrere). */
     private fun testNotice() {
         if (!requireIsland()) return
-        IslandHub.postNotice(
-            NoticeInfo(
-                key = "test:notice:${System.currentTimeMillis()}",
-                pkg = packageName,
-                appLabel = "Dynamische Insel",
-                icon = getDrawable(R.mipmap.ic_launcher),
-                iconIsPerson = false,
-                title = "Hallo 👋",
-                text = "So erscheinen neue Nachrichten in deiner Insel. Tippen öffnet die App, nach oben wischen schließt.",
-                contentIntent = null,
-                autoCancel = false,
-            )
+        val samples = listOf(
+            "Hallo 👋" to "So erscheinen neue Nachrichten in deiner Insel. Nach links oder rechts wischen löscht sie.",
+            "Paket kommt heute" to "Deine Sendung wird zwischen 14 und 16 Uhr zugestellt.",
+            "Erinnerung" to "Mama zurückrufen",
+            "Neue E-Mail" to "Die Unterlagen für Montag sind im Anhang.",
         )
+        val (title, text) = samples[testNoticeNo++ % samples.size]
+        val n = NoticeInfo(
+            key = "test:notice:${System.currentTimeMillis()}",
+            pkg = packageName,
+            appLabel = "Dynamische Insel",
+            icon = getDrawable(R.mipmap.ic_launcher),
+            iconIsPerson = false,
+            title = title,
+            text = text,
+            contentIntent = null,
+            autoCancel = false,
+        )
+        IslandHub.putNotification(n)
+        IslandHub.postNotice(n)
     }
 
     private fun testTimer(toast: Boolean = true) {

@@ -70,8 +70,9 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
                     val mode = intent.getIntExtra(AudioManager.EXTRA_RINGER_MODE, AudioManager.RINGER_MODE_NORMAL)
                     IslandHub.postTransient(Content.Ringer(mode))
                 }
-                Intent.ACTION_SCREEN_OFF -> v.onScreenOff()
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> v.onScreenOn()
+                Intent.ACTION_SCREEN_OFF -> { v.setLocked(true); v.onScreenOff() }
+                Intent.ACTION_SCREEN_ON -> { v.setLocked(isLocked()); v.onScreenOn() }
+                Intent.ACTION_USER_PRESENT -> { v.setLocked(false); v.onScreenOn() }
             }
         }
     }
@@ -85,6 +86,7 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
         wm = windowManager
         val view = IslandView(this, this)
         island = view
+        view.setLocked(isLocked())
 
         lp.apply {
             type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
@@ -196,7 +198,8 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
             return
         }
         val list = try { windows } catch (_: Exception) { return }
-        val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+        val locked = isLocked()
+        island?.setLocked(locked)
         var open = false
         if (!locked) {
             for (w in list) {
@@ -411,6 +414,8 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
      * Samsung Notes öffnen, sonst irgendeine Notiz-App (z. B. Google Notizen).
      */
     override fun openNotes() {
+        // Erst die Einstiege von Samsung Notes selbst (neue Notiz), dann der allgemeine Weg.
+        if (NotesLauncher.openNewNote(this) { startSafely(it) }) return
         val pm = packageManager
         val candidates = listOfNotNull(
             Intent(ACTION_CREATE_NOTE).setPackage(SAMSUNG_NOTES),
@@ -434,6 +439,15 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
     }
 
     override fun startRecording() = RecorderService.start(this)
+
+    override fun dismissNotifications(keys: List<String>) {
+        for (k in keys) {
+            NotifListener.instance?.dismiss(k)
+            IslandHub.removeNotification(k)
+        }
+    }
+
+    private fun isLocked() = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
     override fun launch(intent: Intent) {
         startSafely(intent)

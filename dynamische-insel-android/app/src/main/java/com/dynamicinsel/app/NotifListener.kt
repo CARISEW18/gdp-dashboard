@@ -59,10 +59,19 @@ class NotifListener : NotificationListenerService() {
         } catch (e: Exception) {
             Log.w(TAG, "Mediensitzungen nicht verfügbar", e)
         }
+        loadAll(markSeen = true)
+    }
+
+    /** Alle Benachrichtigungen, die gerade in der Leiste stehen, einordnen. */
+    private fun loadAll(markSeen: Boolean) {
         try {
+            val ranking = currentRanking
             activeNotifications?.forEach { sbn ->
-                seen[sbn.key] = sbn.postTime
-                classifyLive(sbn)?.let { IslandHub.putLive(it) }
+                if (markSeen) seen[sbn.key] = sbn.postTime
+                if (sbn.packageName == packageName) return@forEach
+                val live = classifyLive(sbn)
+                if (live != null) IslandHub.putLive(live)
+                else updateStack(sbn, ranking)
             }
         } catch (e: Exception) {
             Log.w(TAG, "activeNotifications fehlgeschlagen", e)
@@ -78,6 +87,7 @@ class NotifListener : NotificationListenerService() {
         }
         media.onSessions(emptyList())
         IslandHub.clearLives()
+        IslandHub.clearNotifications()
     }
 
     override fun onDestroy() {
@@ -92,28 +102,29 @@ class NotifListener : NotificationListenerService() {
         val live = classifyLive(sbn)
         if (live != null) {
             IslandHub.putLive(live)
+            IslandHub.removeNotification(sbn.key)
             return
         }
         IslandHub.removeLive(sbn.key)
-        maybeNotice(sbn, rankingMap, isUpdate = previous != null)
+        val info = updateStack(sbn, rankingMap)
+        maybeNotice(sbn, rankingMap, isUpdate = previous != null, info)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         IslandHub.removeLive(sbn.key)
         IslandHub.removeNotice(sbn.key)
+        IslandHub.removeNotification(sbn.key)
         seen.remove(sbn.key)
     }
 
     /** Nach Änderung der App-Auswahl alle laufenden Benachrichtigungen neu einordnen. */
     fun reclassifyAll() {
         IslandHub.clearLives()
-        try {
-            activeNotifications?.forEach { sbn -> classifyLive(sbn)?.let { IslandHub.putLive(it) } }
-        } catch (e: Exception) {
-            Log.w(TAG, "activeNotifications fehlgeschlagen", e)
-        }
+        IslandHub.clearNotifications()
+        loadAll(markSeen = false)
     }
 
+    /** Benachrichtigung löschen – verschwindet auch aus der Benachrichtigungsleiste. */
     fun dismiss(key: String) {
         try {
             cancelNotification(key)
@@ -121,11 +132,66 @@ class NotifListener : NotificationListenerService() {
         }
     }
 
+    // ------------------------------------------------------------------ Stapel
+
+    /** Nimmt die Benachrichtigung in den Stapel der Insel auf (oder entfernt sie). */
+    private fun updateStack(sbn: StatusBarNotification, rankingMap: RankingMap?): NoticeInfo? {
+        val n = sbn.notification
+        val ranking = Ranking()
+        val ranked = rankingMap != null && rankingMap.getRanking(sbn.key, ranking)
+        val e = n.extras
+        val hasContent = !e.getCharSequence(Notification.EXTRA_TITLE).isNullOrBlank() ||
+            !e.getCharSequence(Notification.EXTRA_TEXT).isNullOrBlank() ||
+            e.containsKey(Notification.EXTRA_MESSAGES)
+        val ok = sbn.packageName != packageName && LivePolicy.stackable(
+            clearable = sbn.isClearable,
+            ongoing = n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_NO_CLEAR) != 0,
+            groupSummary = n.flags and Notification.FLAG_GROUP_SUMMARY != 0,
+            media = isMedia(n),
+            importance = if (ranked) ranking.importance else NotificationManager.IMPORTANCE_DEFAULT,
+            hasContent = hasContent,
+            suspended = ranked && ranking.isSuspended,
+            mode = prefs.appMode(sbn.packageName),
+        )
+        val info = buildNotice(sbn) ?: run { IslandHub.removeNotification(sbn.key); return null }
+        if (ok) IslandHub.putNotification(info) else IslandHub.removeNotification(sbn.key)
+        return info
+    }
+
+    /** Texte, Bild und Sperrbildschirm-Fassung einer Benachrichtigung. */
+    private fun buildNotice(sbn: StatusBarNotification): NoticeInfo? {
+        val n = sbn.notification
+        val (title, text) = extractTexts(n, locked = false)
+        if (title.isBlank() && text.isBlank()) return null
+        val ai = appInfo(n)
+        val label = appLabel(this, sbn.packageName, ai)
+        val large = loadLarge(n)
+        val app = appIcon(this, sbn.packageName, ai)
+        val sensitive = n.visibility != Notification.VISIBILITY_PUBLIC
+        val (pubTitle, pubText) = if (sensitive) extractTexts(n, locked = true) else ("" to "")
+        return NoticeInfo(
+            key = sbn.key,
+            pkg = sbn.packageName,
+            appLabel = label,
+            icon = large ?: app,
+            iconIsPerson = large != null,
+            title = title.ifBlank { label },
+            text = text,
+            contentIntent = n.contentIntent,
+            autoCancel = n.flags and Notification.FLAG_AUTO_CANCEL != 0,
+            postTime = sbn.postTime,
+            sensitive = sensitive,
+            publicTitle = pubTitle,
+            publicText = pubText,
+            appIcon = app,
+        )
+    }
+
     // ------------------------------------------------------------------ Hinweise
 
     private val prefs by lazy { Prefs(this) }
 
-    private fun maybeNotice(sbn: StatusBarNotification, rankingMap: RankingMap?, isUpdate: Boolean) {
+    private fun maybeNotice(sbn: StatusBarNotification, rankingMap: RankingMap?, isUpdate: Boolean, info: NoticeInfo?) {
         if (prefs.appMode(sbn.packageName) == LivePolicy.MODE_OFF) return
         val n = sbn.notification
         val skipFlags = Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE or
@@ -152,27 +218,8 @@ class NotifListener : NotificationListenerService() {
         val pm = getSystemService(PowerManager::class.java)
         if (pm != null && !pm.isInteractive) return
 
-        val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
-        val (title, text) = extractTexts(n, locked)
-        if (title.isBlank() && text.isBlank()) return
-
-        val ai = appInfo(n)
-        val label = appLabel(this, sbn.packageName, ai)
-        val large = if (locked && n.visibility != Notification.VISIBILITY_PUBLIC) null else loadLarge(n)
-
-        IslandHub.postNotice(
-            NoticeInfo(
-                key = sbn.key,
-                pkg = sbn.packageName,
-                appLabel = label,
-                icon = large ?: appIcon(this, sbn.packageName, ai),
-                iconIsPerson = large != null,
-                title = title.ifBlank { label },
-                text = text,
-                contentIntent = n.contentIntent,
-                autoCancel = n.flags and Notification.FLAG_AUTO_CANCEL != 0,
-            )
-        )
+        // Auf dem Sperrbildschirm blendet die Insel private Inhalte selbst aus (NoticeInfo.masked).
+        IslandHub.postNotice(info ?: return)
     }
 
     private fun extractTexts(n: Notification, locked: Boolean): Pair<String, String> {
