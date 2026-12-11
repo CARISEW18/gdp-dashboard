@@ -1,6 +1,7 @@
 package com.dynamicinsel.app
 
 import android.app.PendingIntent
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.media.session.MediaController
@@ -44,7 +45,7 @@ class ActionInfo(
     }
 }
 
-enum class LiveKind { CALL_INCOMING, CALL, CHRONO, GENERIC, PROGRESS }
+enum class LiveKind { CALL_INCOMING, CALL, CHRONO, GENERIC, PROGRESS, RECORDING }
 
 /** Eine laufende "Live-Aktivität": Anruf, Timer, Stoppuhr, Navigation, Download … */
 class LiveInfo(
@@ -84,6 +85,8 @@ class NoticeInfo(
     val contentIntent: PendingIntent?,
     val autoCancel: Boolean,
     val local: (() -> Unit)? = null,
+    /** Eigene Aktivität, die beim Antippen gestartet wird (z. B. Aufnahme anhören). */
+    val launch: Intent? = null,
 )
 
 /** Was in der Insel gerade zu sehen ist. */
@@ -94,6 +97,9 @@ sealed interface Content {
     class Charging(val level: Int) : Content
     class Ringer(val mode: Int) : Content
     class Notice(val n: NoticeInfo) : Content
+
+    /** Schnellzugriff in der leeren Insel: Notiz & Sprachaufnahme. */
+    data object Quick : Content
 
     /** Mehrere gleichzeitige Aktivitäten (z. B. Musik + Timer), wichtigste zuerst. */
     class Stack(val items: List<Content>) : Content {
@@ -108,6 +114,7 @@ sealed interface Content {
         is Charging -> o is Charging
         is Ringer -> o is Ringer
         is Notice -> o is Notice && o.n.key == n.key
+        is Quick -> o is Quick
         is Stack -> o is Stack && o.main.sameSlot(main)
     }
 }

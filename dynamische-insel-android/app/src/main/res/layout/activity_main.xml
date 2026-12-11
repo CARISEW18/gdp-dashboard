@@ -56,6 +56,14 @@
                 <Button android:id="@+id/btnA11y" android:layout_width="wrap_content" android:layout_height="40dp" android:background="@drawable/btn" android:minWidth="0dp" android:paddingStart="18dp" android:paddingEnd="18dp" android:text="Öffnen" android:textAllCaps="false" android:textColor="#FFFFFF" />
             </LinearLayout>
 
+            <LinearLayout style="@style/Row" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+                <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/Label" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="3 · Mikrofon (optional)" />
+                    <TextView android:id="@+id/statusMic" style="@style/Hint" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+                </LinearLayout>
+                <Button android:id="@+id/btnMic" android:layout_width="wrap_content" android:layout_height="40dp" android:background="@drawable/btn" android:minWidth="0dp" android:paddingStart="18dp" android:paddingEnd="18dp" android:text="Erlauben" android:textAllCaps="false" android:textColor="#FFFFFF" />
+            </LinearLayout>
+
             <TextView
                 android:id="@+id/restrictedHint"
                 style="@style/Hint"
@@ -99,7 +107,7 @@
 
         <LinearLayout style="@style/Card" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingTop="14dp" android:paddingBottom="14dp">
 
-            <TextView style="@style/Hint" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingBottom="12dp" android:text="Antippen oder nach unten ziehen klappt die Insel auf, nach oben schieben klappt sie zu (sie folgt dabei dem Finger). Laufen mehrere Aktivitäten (z. B. Musik und Timer), erscheint die zweite als kleine Blase daneben. Neben der Insel nach unten wischen öffnet die Benachrichtigungsleiste." />
+            <TextView style="@style/Hint" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingBottom="12dp" android:text="Antippen oder nach unten ziehen klappt die Insel auf, nach oben schieben klappt sie zu (sie folgt dabei dem Finger). Ist nichts los, öffnet Runterziehen oder seitliches Wegschnippen der leeren Insel den Schnellzugriff mit Notiz und Sprachaufnahme. Laufen mehrere Aktivitäten (z. B. Musik und Timer), erscheint die zweite als kleine Blase daneben. Neben der Insel nach unten wischen öffnet die Benachrichtigungsleiste." />
 
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
                 <Button android:id="@+id/testNotice" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Nachricht" android:textAllCaps="false" android:textColor="#FFFFFF" />
@@ -107,7 +115,10 @@
                 <Button android:id="@+id/testCharge" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Laden" android:textAllCaps="false" android:textColor="#FFFFFF" />
             </LinearLayout>
 
-            <Button android:id="@+id/testStack" android:layout_width="match_parent" android:layout_height="40dp" android:layout_marginTop="12dp" android:background="@drawable/btn" android:text="Stapel: Timer + Download" android:textAllCaps="false" android:textColor="#FFFFFF" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
+                <Button android:id="@+id/testStack" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Drei auf einmal" android:textAllCaps="false" android:textColor="#FFFFFF" />
+                <Button android:id="@+id/testQuick" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Schnellzugriff" android:textAllCaps="false" android:textColor="#FFFFFF" />
+            </LinearLayout>
         </LinearLayout>
 
         <TextView

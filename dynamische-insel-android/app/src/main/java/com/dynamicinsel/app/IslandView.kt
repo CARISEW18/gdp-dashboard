@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
@@ -61,6 +62,12 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         fun requestTouchArea(area: Rect?)
         fun openNotificationShade()
         fun onStatusBarVisibility(visible: Boolean)
+        /** Neue Notiz (Samsung Notes). */
+        fun openNotes()
+        /** Sprachaufnahme für eine Idee starten. */
+        fun startRecording()
+        /** Eigene Aktivität starten (z. B. Aufnahme anhören). */
+        fun launch(intent: Intent)
     }
 
     enum class Shape { HIDDEN, IDLE, COMPACT, EXPANDED }
@@ -90,7 +97,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val sPress = Spring(1f, stiffness = 520f, dampingRatio = 1f, epsilon = 0.0008f)
     /** 0 = keine zweite Blase, 1 = Blase voll sichtbar (gestapelte Aktivität). */
     private val sBub = Spring(0f, stiffness = 260f, dampingRatio = 0.82f, epsilon = 0.002f)
-    private val springs = arrayOf(sW, sH, sR, sA, sPress, sBub)
+    /** Dritte Aktivität (iPhone 18: bis zu drei gleichzeitig) als Blase links. */
+    private val sBubL = Spring(0f, stiffness = 260f, dampingRatio = 0.82f, epsilon = 0.002f)
+    private val springs = arrayOf(sW, sH, sR, sA, sPress, sBub, sBubL)
 
     // ---------------------------------------------------------------- Zustand
     var shape = Shape.HIDDEN
@@ -105,6 +114,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private var suppressed = false
     private var screenOn = true
     private var bubbleContent: Content? = null
+    private var bubbleContentL: Content? = null
+    /** Schnellzugriff (Notiz & Aufnahme) ist geöffnet. */
+    private var quickOpen = false
     private var opacity = 1f
 
     // Ziehen: nach unten öffnen, nach oben schließen – die Insel folgt dem Finger 1:1.
@@ -122,7 +134,8 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private var dragH1 = 0f
     private var velocity: VelocityTracker? = null
     /** Aufgeklappter Stapel, der beim Runterziehen schon durchscheint. */
-    private var dragPreview: Content.Stack? = null
+    private var dragPreview: Content? = null
+    private var dragTarget: Content = Content.Idle
     private var previewAlpha = 0f
     private var carryAlpha = 0f
 
@@ -134,7 +147,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val handler = Handler(Looper.getMainLooper())
     private val noticeTimeout = Runnable { notice = null; refresh() }
     private val transientTimeout = Runnable { transientContent = null; refresh() }
-    private val expandTimeout = Runnable { userExpanded = false; refresh() }
+    private val expandTimeout = Runnable { userExpanded = false; quickOpen = false; refresh() }
 
     // ---------------------------------------------------------------- Zeichnen
     private val islandRect = RectF()
@@ -145,6 +158,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Color.WHITE }
     private val bubbleRect = RectF()
+    private val bubbleRectL = RectF()
     private val glassRect = RectF()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
@@ -180,6 +194,8 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val icVibrate = glyph(R.drawable.ic_vibrate)
     private val icTimer = glyph(R.drawable.ic_timer)
     private val icMusic = glyph(R.drawable.ic_music)
+    private val icMic = glyph(R.drawable.ic_mic)
+    private val icNote = glyph(R.drawable.ic_note)
 
     // Trefferflächen (werden beim Zeichnen gesetzt)
     private val hitPrev = RectF()
@@ -188,6 +204,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val hitProgress = RectF()
     private val hitHeader = RectF()
     private val hitRowPlay = RectF()
+    private val hitNote = RectF()
+    private val hitRec = RectF()
+    private val hitLastRec = RectF()
     private val actionHits = ArrayList<Pair<RectF, ActionInfo>>()
     private val sectionHits = ArrayList<Pair<RectF, Content>>()
 
@@ -312,7 +331,8 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         if (!geometrySet) return
         if (dragging) return // wird nach dem Loslassen nachgeholt
         if (userExpanded && activities().isEmpty()) userExpanded = false
-        val (s, c) = stateFor(userExpanded, withNotice = true)
+        if (quickOpen && (activities().isNotEmpty() || !prefs.showQuick)) quickOpen = false
+        val (s, c) = stateFor(userExpanded || quickOpen, withNotice = true)
         applyState(s, c)
     }
 
@@ -324,6 +344,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         return when {
             suppressed || !screenOn -> Shape.HIDDEN to Content.Idle
             n != null -> Shape.EXPANDED to Content.Notice(n)
+            expanded && quickOpen -> Shape.EXPANDED to Content.Quick
             expanded && acts.isNotEmpty() -> Shape.EXPANDED to Content.Stack(acts.take(MAX_STACK))
             t != null -> Shape.COMPACT to t
             acts.isNotEmpty() -> Shape.COMPACT to Content.Stack(acts)
@@ -356,7 +377,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         }
         carryAlpha = 0f
         if (changed) reopenFade = false
-        if (s != Shape.COMPACT) dragPreview = null
+        if (s == Shape.EXPANDED || s == Shape.HIDDEN) dragPreview = null
         val growing = s == Shape.EXPANDED || (s == Shape.COMPACT && shape != Shape.EXPANDED)
         shape = s
         content = c
@@ -377,6 +398,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         val second = if (s == Shape.COMPACT && c is Content.Stack && c.items.size > 1) c.items[1] else null
         if (second != null) bubbleContent = second
         sBub.target = if (second != null) 1f else 0f
+        val third = if (s == Shape.COMPACT && c is Content.Stack && c.items.size > 2) c.items[2] else null
+        if (third != null) bubbleContentL = third
+        sBubL.target = if (third != null) 1f else 0f
 
         syncWindow(final = false)
         startFrames()
@@ -387,12 +411,28 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private fun collapse() {
         handler.removeCallbacks(expandTimeout)
         userExpanded = false
+        quickOpen = false
         if (notice != null) {
             handler.removeCallbacks(noticeTimeout)
             notice = null
         }
         refresh()
     }
+
+    /** Leere Insel → Schnellzugriff mit Notiz & Sprachaufnahme. */
+    private fun openQuick(haptic: Boolean = true) {
+        if (!prefs.showQuick || activities().isNotEmpty()) {
+            if (activities().isNotEmpty()) expandUser(haptic)
+            return
+        }
+        quickOpen = true
+        handler.removeCallbacks(expandTimeout)
+        handler.postDelayed(expandTimeout, EXPANDED_MS)
+        if (haptic) performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        refresh()
+    }
+
+    override fun onOpenQuick() = openQuick()
 
     private fun expandUser(haptic: Boolean = true) {
         userExpanded = true
@@ -403,7 +443,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     }
 
     private fun bumpExpandTimeout() {
-        if (!userExpanded) return
+        if (!userExpanded && !quickOpen) return
         handler.removeCallbacks(expandTimeout)
         handler.postDelayed(expandTimeout, EXPANDED_MS)
     }
@@ -429,9 +469,20 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         is Content.Media -> dp(164)
         is Content.Notice -> noticeHeight(c.n)
         is Content.Live -> liveHeight(c.l)
-        is Content.Stack -> sectionHeight(c.main) + (c.items.size - 1) * dp(ROW_DP)
+        is Content.Stack -> sectionHeight(c.main) + (c.items.size - 1) * dp(ROW_DP) + if (hasFooter(c)) dp(FOOTER_DP) else 0f
+        is Content.Quick -> quickHeight()
         else -> idleH
     }
+
+    /** Unter aufgeklappten Aktivitäten: kleine Knöpfe für Notiz & Idee. */
+    private fun hasFooter(c: Content.Stack): Boolean {
+        val m = c.main
+        return prefs.showQuick && !(m is Content.Live && m.l.kind == LiveKind.CALL_INCOMING)
+    }
+
+    private fun hasLastRecording() = prefs.lastRecordingUri != null
+
+    private fun quickHeight(): Float = dp(14) + dp(TILE_DP) + (if (hasLastRecording()) dp(8) + dp(46) else 0f) + dp(14)
 
     /** Freier Platz in der Mitte (über der Kamera) in der kompakten Ansicht. */
     private fun compactGap() = min(idleW, max(idleH * 2.2f, dp(56)))
@@ -444,6 +495,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             is Content.Live -> {
                 val l = c.l
                 val right = when {
+                    l.kind == LiveKind.RECORDING -> compactPaint.measureText("00:00") + dp(20)
                     l.kind == LiveKind.CALL_INCOMING -> min(dp(96), compactPaint.measureText(l.title) + dp(18))
                     l.chrono -> compactPaint.measureText(chronoText(l)) + dp(20)
                     l.kind == LiveKind.PROGRESS -> icon
@@ -465,6 +517,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     private fun liveHeight(l: LiveInfo): Float {
         var h = dp(16) + dp(52) + dp(16)
+        if (l.kind == LiveKind.RECORDING) h += dp(WAVE_DP)
         if (l.hasProgress && l.kind != LiveKind.CALL_INCOMING) h += dp(16)
         if (l.actions.isNotEmpty() && l.kind != LiveKind.CALL_INCOMING) h += dp(48)
         return h
@@ -508,17 +561,24 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     }
 
     private fun touchArea(): Rect? {
-        if (suppressed || !(shape == Shape.COMPACT || shape == Shape.EXPANDED)) return null
+        if (suppressed) return null
+        val idleQuick = shape == Shape.IDLE && prefs.showQuick
+        if (!(shape == Shape.COMPACT || shape == Shape.EXPANDED || idleQuick)) return null
         val w = sW.target
         val h = sH.target
-        val padX = dp(10)
+        // Großzügig, damit man die Insel auch mit dem Daumen sicher erwischt.
+        val padX = if (shape == Shape.EXPANDED) dp(10) else dp(22)
+        val padB = if (shape == Shape.EXPANDED) dp(12) else dp(22)
+        var left = anchorX - w / 2f - padX
         var right = anchorX + w / 2f + padX
-        if (sBub.target > 0.5f) right += BUBBLE_GAP_DP * density + idleH
+        val bubble = BUBBLE_GAP_DP * density + idleH
+        if (sBub.target > 0.5f) right += bubble
+        if (sBubL.target > 0.5f) left -= bubble
         touchTmp.set(
-            floor(anchorX - w / 2f - padX).toInt().coerceAtLeast(0),
+            floor(left).toInt().coerceAtLeast(0),
             0,
             ceil(right).toInt().coerceAtMost(screenW),
-            ceil(islandTop + h + dp(12)).toInt(),
+            ceil(islandTop + h + padB).toInt(),
         )
         return Rect(touchTmp)
     }
@@ -576,12 +636,13 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private fun tickFor(c: Content, expanded: Boolean): Long = when (c) {
         is Content.Media -> if (c.m.playing) 50 else if (expanded) 500 else -1
         is Content.Live -> when {
+            c.l.kind == LiveKind.RECORDING -> 60
             c.l.kind == LiveKind.CALL_INCOMING -> 50
             c.l.chrono -> 250
             c.l.indeterminate -> 50
             else -> -1
         }
-        is Content.Stack -> (if (expanded) c.items else listOf(c.main))
+        is Content.Stack -> c.items
             .map { tickFor(it, expanded) }.filter { it > 0 }.minOrNull() ?: -1
         else -> -1
     }
@@ -643,7 +704,8 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         // Aufgeklappt etwas deckender, damit die Statusleiste nicht durchscheint.
         val open = 1f - compactFade()
         drawGlass(canvas, islandRect, r, alpha, opacity + (1f - opacity) * 0.4f * open)
-        drawBubble(canvas, alpha)
+        drawBubble(canvas, alpha, right = true)
+        drawBubble(canvas, alpha, right = false)
 
         val now = SystemClock.uptimeMillis()
         val elapsed = (now - transitionStart).toFloat()
@@ -676,14 +738,22 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         if (newAlpha > 0.01f) layer(canvas, content, shape, newAlpha * alpha, record = true)
         dragPreview?.let { p ->
             previewAlpha = previewFade()
-            if (previewAlpha > 0.01f) layer(canvas, p, Shape.EXPANDED, previewAlpha * alpha, record = false)
-            else if (!dragging) dragPreview = null
+            if (previewAlpha > 0.01f) {
+                // Inhalt "wächst" beim Ziehen aus der Insel heraus.
+                val k = 0.9f + 0.1f * dragQ(sH.value)
+                canvas.save()
+                canvas.scale(k, k, anchorX, islandTop)
+                layer(canvas, p, Shape.EXPANDED, previewAlpha * alpha, record = false)
+                canvas.restore()
+            } else if (!dragging) {
+                dragPreview = null
+            }
         }
         canvas.restore()
     }
 
     private fun previewFade(): Float {
-        val f = ((dragQ(sH.value) - 0.22f) / 0.55f).coerceIn(0f, 1f)
+        val f = ((dragQ(sH.value) - 0.12f) / 0.5f).coerceIn(0f, 1f)
         return f * f
     }
 
@@ -703,6 +773,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         if (record) {
             actionHits.clear(); sectionHits.clear(); hitPrev.setEmpty(); hitPlay.setEmpty(); hitNext.setEmpty()
             hitProgress.setEmpty(); hitHeader.setEmpty(); hitRowPlay.setEmpty()
+            hitNote.setEmpty(); hitRec.setEmpty(); hitLastRec.setEmpty()
         }
         if (s == Shape.COMPACT) drawCompact(canvas, c, cr) else drawExpanded(canvas, c, cr, record)
         canvas.restoreToCount(save)
@@ -731,34 +802,57 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         }
     }
 
-    /** Kleine runde Blase rechts neben der Insel für die zweite gestapelte Aktivität. */
-    private fun drawBubble(cv: Canvas, alpha: Float) {
-        val b = sBub.value
-        val bc = bubbleContent
+    /** Kleine runde Blasen neben der Insel: rechts die zweite, links die dritte Aktivität. */
+    private fun drawBubble(cv: Canvas, alpha: Float, right: Boolean) {
+        val b = if (right) sBub.value else sBubL.value
+        val bc = if (right) bubbleContent else bubbleContentL
+        val rect = if (right) bubbleRect else bubbleRectL
         if (b <= 0.01f || bc == null) {
-            bubbleRect.setEmpty()
+            rect.setEmpty()
             return
         }
         val k = min(b, 1f)
         val size = idleH * (0.5f + 0.5f * k)
         val gap = BUBBLE_GAP_DP * density
         val cy = islandTop + idleH / 2f
-        val cx = islandRect.right - size / 2f + (gap + size) * b
-        bubbleRect.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
+        val cx = if (right) islandRect.right - size / 2f + (gap + size) * b
+        else islandRect.left + size / 2f - (gap + size) * b
+        rect.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
         val a = alpha * k
-        drawGlass(cv, bubbleRect, size / 2f, a)
-        val save = cv.saveLayerAlpha(bubbleRect, (255 * a * compactFade()).toInt())
+        drawGlass(cv, rect, size / 2f, a)
+        val save = cv.saveLayerAlpha(rect, (255 * a * compactFade()).toInt())
         val icon = size - dp(10)
         when (bc) {
             is Content.Media -> drawArt(cv, bc.m, cx - icon / 2f, cy - icon / 2f, icon, icon / 2f)
             is Content.Live -> when (bc.l.kind) {
                 LiveKind.CALL, LiveKind.CALL_INCOMING -> drawGlyph(cv, icPhone, cx, cy, icon * 0.72f, GREEN)
                 LiveKind.PROGRESS -> drawRing(cv, cx, cy, icon * 0.36f, bc.l)
+                LiveKind.RECORDING -> drawRecDot(cv, cx, cy, icon * 0.34f, bc.l)
                 else -> drawSmallIcon(cv, bc.l, cx, cy, icon * 0.78f)
             }
             else -> {}
         }
         cv.restoreToCount(save)
+    }
+
+    /** Pulsierender roter Punkt (Aufnahme läuft). */
+    private fun drawRecDot(cv: Canvas, cx: Float, cy: Float, radius: Float, l: LiveInfo) {
+        val pulse = if (l.chrono) 0.82f + 0.18f * sin(SystemClock.uptimeMillis() / 220f) else 1f
+        fill.color = if (l.chrono) RED else GREY
+        cv.drawCircle(cx, cy, radius * pulse, fill)
+    }
+
+    /** Live-Wellenform der Aufnahme: neueste Werte rechts. */
+    private fun drawWave(cv: Canvas, left: Float, right: Float, cy: Float, maxH: Float, bars: Int, color: Int) {
+        val step = (right - left) / bars
+        val bw = step * 0.55f
+        fill.color = color
+        for (i in 0 until bars) {
+            val v = IslandHub.level(i)
+            val h = max(bw, maxH * (0.12f + 0.88f * v))
+            val x = right - step * (i + 0.5f)
+            cv.drawRoundRect(x - bw / 2f, cy - h / 2f, x + bw / 2f, cy + h / 2f, bw / 2f, bw / 2f, fill)
+        }
     }
 
     // ---------------------------------------------------------------- Kompakt
@@ -812,6 +906,10 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     private fun drawLiveCompact(cv: Canvas, l: LiveInfo, r: RectF, lcx: Float, rcx: Float, cy: Float, icon: Float) {
         when (l.kind) {
+            LiveKind.RECORDING -> {
+                drawWave(cv, lcx - icon * 0.55f, lcx + icon * 0.55f, cy, icon * 0.8f, 5, if (l.chrono) RED else GREY)
+                rightText(cv, l.shortText ?: chronoText(l), r, cy, if (l.chrono) RED else GREY, dp(120))
+            }
             LiveKind.CALL_INCOMING -> {
                 val pulse = 0.85f + 0.15f * sin(SystemClock.uptimeMillis() / 160f)
                 fill.color = GREEN
@@ -850,6 +948,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     private fun drawExpanded(cv: Canvas, c: Content, r: RectF, record: Boolean) {
         when (c) {
+            is Content.Quick -> drawQuick(cv, r, record)
             is Content.Stack -> {
                 // Wichtigste Aktivität groß, weitere als schlanke Zeilen darunter.
                 var y = r.top
@@ -864,11 +963,104 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     }
                     y = sec.bottom
                 }
+                if (hasFooter(c)) {
+                    stroke.strokeWidth = dp(1f)
+                    stroke.color = 0x24FFFFFF
+                    cv.drawLine(r.left + dp(20), y, r.right - dp(20), y, stroke)
+                    val recording = c.items.any { it is Content.Live && it.l.kind == LiveKind.RECORDING }
+                    drawFooter(cv, RectF(r.left, y, r.right, y + dp(FOOTER_DP)), record, withRec = !recording)
+                }
             }
             is Content.Notice -> drawNotice(cv, c.n, r)
             is Content.Media -> drawMediaExpanded(cv, c.m, r, record)
             is Content.Live -> drawLiveExpanded(cv, c.l, r, record)
             else -> drawCompact(cv, c, r)
+        }
+    }
+
+    private var notesIcon: Drawable? = null
+    private var notesIconLoaded = false
+
+    private fun notesIcon(): Drawable? {
+        if (!notesIconLoaded) {
+            notesIconLoaded = true
+            notesIcon = try { context.packageManager.getApplicationIcon(SAMSUNG_NOTES) } catch (_: Exception) { null }
+        }
+        return notesIcon
+    }
+
+    /** Schnellzugriff: große Kacheln "Notiz" und "Idee aufnehmen", darunter die letzte Idee. */
+    private fun drawQuick(cv: Canvas, r: RectF, record: Boolean) {
+        val pad = dp(14)
+        val gap = dp(10)
+        val th = dp(TILE_DP)
+        val tw = (r.width() - 2 * pad - gap) / 2f
+        val top = r.top + pad
+        val note = RectF(r.left + pad, top, r.left + pad + tw, top + th)
+        val rec = RectF(note.right + gap, top, note.right + gap + tw, top + th)
+        drawTile(cv, note, "Notiz", if (notesIcon() != null) "Samsung Notes" else "Neue Notiz") { cx, cy, s ->
+            val ic = notesIcon()
+            if (ic != null) drawIconDrawable(cv, ic, cx - s / 2, cy - s / 2, s, round = false)
+            else {
+                fill.color = YELLOW; cv.drawCircle(cx, cy, s / 2, fill)
+                drawGlyph(cv, icNote, cx, cy, s * 0.55f, Color.BLACK)
+            }
+        }
+        drawTile(cv, rec, "Idee", "Sprachaufnahme") { cx, cy, s ->
+            fill.color = RED; cv.drawCircle(cx, cy, s / 2, fill)
+            drawGlyph(cv, icMic, cx, cy, s * 0.55f, Color.WHITE)
+        }
+        if (record) { hitNote.set(note); hitRec.set(rec) }
+
+        if (hasLastRecording()) {
+            val row = RectF(r.left + pad, note.bottom + dp(8), r.right - pad, note.bottom + dp(8) + dp(46))
+            fill.color = 0x1AFFFFFF
+            cv.drawRoundRect(row, dp(16), dp(16), fill)
+            val cy = row.centerY()
+            drawGlyph(cv, icPlay, row.left + dp(22), cy, dp(18), Color.WHITE)
+            cv.drawText("Letzte Idee anhören", row.left + dp(42), baseline(titlePaint, cy), titlePaint)
+            val at = prefs.lastRecordingAt
+            val time = if (at > 0) android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(at)) else ""
+            smallPaint.textAlign = Paint.Align.RIGHT
+            cv.drawText(RecorderService.fmt(prefs.lastRecordingMs) + if (time.isNotEmpty()) " · $time" else "",
+                row.right - dp(14), baseline(smallPaint, cy), smallPaint)
+            smallPaint.textAlign = Paint.Align.LEFT
+            if (record) hitLastRec.set(row)
+        }
+    }
+
+    private inline fun drawTile(cv: Canvas, t: RectF, title: String, sub: String, icon: (Float, Float, Float) -> Unit) {
+        fill.color = 0x22FFFFFF
+        cv.drawRoundRect(t, dp(22), dp(22), fill)
+        val s = dp(40)
+        val cx = t.left + dp(14) + s / 2
+        icon(cx, t.centerY(), s)
+        val tx = cx + s / 2 + dp(10)
+        val w = t.right - dp(10) - tx
+        cv.drawText(ellipsize(title, titlePaint, w), tx, t.centerY() - dp(2), titlePaint)
+        cv.drawText(ellipsize(sub, smallPaint, w), tx, t.centerY() + dp(15), smallPaint)
+    }
+
+    /** Fußzeile unter aufgeklappten Aktivitäten: Notiz | Idee. */
+    private fun drawFooter(cv: Canvas, r: RectF, record: Boolean, withRec: Boolean) {
+        val pad = dp(16)
+        val gap = dp(8)
+        val bh = dp(34)
+        val n = if (withRec) 2 else 1
+        val bw = (r.width() - 2 * pad - gap * (n - 1)) / n
+        val top = r.centerY() - bh / 2
+        for (i in 0 until n) {
+            val b = RectF(r.left + pad + i * (bw + gap), top, r.left + pad + i * (bw + gap) + bw, top + bh)
+            fill.color = 0x22FFFFFF
+            cv.drawRoundRect(b, bh / 2, bh / 2, fill)
+            val label = if (i == 0) "Notiz" else "Idee aufnehmen"
+            val tw = buttonPaint.measureText(label)
+            val gs = dp(16)
+            val x0 = b.centerX() - (gs + dp(6) + tw) / 2
+            if (i == 0) drawGlyph(cv, icNote, x0 + gs / 2, b.centerY(), gs, YELLOW)
+            else drawGlyph(cv, icMic, x0 + gs / 2, b.centerY(), gs, RED)
+            cv.drawText(label, x0 + gs + dp(6), baseline(buttonPaint, b.centerY()), buttonPaint)
+            if (record) (if (i == 0) hitNote else hitRec).set(b)
         }
     }
 
@@ -899,6 +1091,11 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 val l = c.l
                 val isCall = l.kind == LiveKind.CALL || l.kind == LiveKind.CALL_INCOMING
                 when {
+                    l.kind == LiveKind.RECORDING -> {
+                        fill.color = RED
+                        cv.drawCircle(iconCx, cy, iconS / 2f, fill)
+                        drawGlyph(cv, icMic, iconCx, cy, iconS * 0.55f, Color.WHITE)
+                    }
                     isCall -> {
                         fill.color = 0xFF2C2C2E.toInt()
                         cv.drawCircle(iconCx, cy, iconS / 2f, fill)
@@ -912,6 +1109,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     else -> drawIconDrawable(cv, l.appIcon, ix, cy - iconS / 2f, iconS, round = false)
                 }
                 val value = when {
+                    l.kind == LiveKind.RECORDING -> l.shortText ?: chronoText(l)
                     l.chrono -> chronoText(l)
                     l.kind == LiveKind.PROGRESS && l.progressMax > 0 -> "${(100f * l.progress / l.progressMax).toInt()} %"
                     l.kind == LiveKind.CALL_INCOMING -> "Anruf"
@@ -922,7 +1120,11 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     right -= dp(22) + dp(10)
                 }
                 if (value.isNotEmpty()) {
-                    rowValuePaint.color = if (l.chrono || l.kind == LiveKind.PROGRESS) l.color else Color.WHITE
+                    rowValuePaint.color = when {
+                        l.kind == LiveKind.RECORDING && !l.chrono -> GREY
+                        l.chrono || l.kind == LiveKind.PROGRESS || l.kind == LiveKind.RECORDING -> l.color
+                        else -> Color.WHITE
+                    }
                     rowValuePaint.textAlign = Paint.Align.RIGHT
                     val v = ellipsize(value, rowValuePaint, dp(110))
                     cv.drawText(v, right, baseline(rowValuePaint, cy), rowValuePaint)
@@ -1022,7 +1224,11 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         val ix = r.left + pad
         val iy = r.top + pad + dp(3)
         val isCall = l.kind == LiveKind.CALL || l.kind == LiveKind.CALL_INCOMING
-        if (l.bigIcon != null) {
+        if (l.kind == LiveKind.RECORDING) {
+            fill.color = RED
+            cv.drawCircle(ix + iconS / 2, iy + iconS / 2, iconS / 2, fill)
+            drawGlyph(cv, icMic, ix + iconS / 2, iy + iconS / 2, iconS * 0.52f, Color.WHITE)
+        } else if (l.bigIcon != null) {
             drawIconDrawable(cv, l.bigIcon, ix, iy, iconS, round = true)
         } else if (isCall) {
             fill.color = 0xFF2C2C2E.toInt()
@@ -1054,10 +1260,10 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 x -= bs + dp(12)
             }
             rightEdge = x + bs
-        } else if (l.chrono) {
-            bigPaint.color = l.color
+        } else if (l.chrono || (l.kind == LiveKind.RECORDING && l.shortText != null)) {
+            bigPaint.color = if (l.chrono) l.color else GREY
             bigPaint.textAlign = Paint.Align.RIGHT
-            val t = chronoText(l)
+            val t = if (l.chrono) chronoText(l) else l.shortText.orEmpty()
             cv.drawText(t, rightEdge, baseline(bigPaint, headerCy), bigPaint)
             bigPaint.textAlign = Paint.Align.LEFT
             rightEdge -= bigPaint.measureText(t) + dp(12)
@@ -1083,6 +1289,10 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         if (l.text.isNotBlank()) cv.drawText(ellipsize(l.text, bodyPaint, tw), tx, iy + dp(47), bodyPaint)
 
         var y = r.top + pad + dp(52)
+        if (l.kind == LiveKind.RECORDING) {
+            drawWave(cv, r.left + pad, r.right - pad, y + dp(WAVE_DP) / 2f + dp(4), dp(28), 44, if (l.chrono) RED else GREY)
+            y += dp(WAVE_DP)
+        }
         if (l.hasProgress && l.kind != LiveKind.CALL_INCOMING) {
             val bh = dp(5)
             val py = y + dp(8)
@@ -1278,10 +1488,14 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         if (shape == Shape.COMPACT && content is Content.Stack) {
             consumed = true
             expandUser()
+        } else if (shape == Shape.IDLE) {
+            consumed = true
+            openQuick()
         }
     }
 
-    private fun canPullOpen() = shape == Shape.COMPACT && content is Content.Stack
+    private fun canPullOpen() = (shape == Shape.COMPACT && content is Content.Stack) ||
+        (shape == Shape.IDLE && prefs.showQuick)
     private fun canPushClose() = shape == Shape.EXPANDED
 
     private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
@@ -1292,20 +1506,26 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         return (1f - 1f / (x * 0.55f / d + 1f)) * d
     }
 
+    private var dragDist = 0f
+
     private fun beginDrag(mode: Drag) {
         drag = mode
+        dragDist = 0f
         dragTicked = false
         handler.removeCallbacks(longPress)
         release()
         if (mode == Drag.OPEN) {
-            val stack = Content.Stack(activities().take(MAX_STACK))
-            dragW0 = targetWidth(Shape.COMPACT, content)
+            val acts = activities()
+            val target: Content = if (acts.isEmpty()) Content.Quick else Content.Stack(acts.take(MAX_STACK))
+            dragTarget = target
+            dragW0 = targetWidth(shape, content)
             dragH0 = idleH
-            dragW1 = targetWidth(Shape.EXPANDED, stack)
-            dragH1 = targetHeight(Shape.EXPANDED, stack)
-            dragPreview = stack
+            dragW1 = targetWidth(Shape.EXPANDED, target)
+            dragH1 = targetHeight(Shape.EXPANDED, target)
+            dragPreview = target
             previewAlpha = 0f
             sBub.target = 0f
+            sBubL.target = 0f
         } else {
             val (s0, c0) = stateFor(expanded = false, withNotice = false)
             dragW0 = targetWidth(if (s0 == Shape.HIDDEN) Shape.IDLE else s0, c0)
@@ -1324,6 +1544,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         val span = dragH1 - dragH0
         val h = if (drag == Drag.OPEN) {
             val d = (dy - touchSlop).coerceAtLeast(0f)
+            dragDist = d
             if (d <= span) dragH0 + d else dragH1 + rubber(d - span)
         } else {
             val d = (-dy - touchSlop)
@@ -1357,10 +1578,11 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         // Fingergeschwindigkeit an die Feder übergeben → nahtloser Übergang.
         val vh = vy.coerceIn(-dp(4000), dp(4000))
         if (mode == Drag.OPEN) {
-            val open = !cancelled && ((q > OPEN_AT && vy > -dp(250)) || vy > dp(450))
+            // Schneller Wisch reicht – aber nicht ein winziges Zucken.
+            val open = !cancelled && ((q > OPEN_AT && vy > -dp(250)) || (vy > dp(300) && dragDist > dp(6)))
             if (open) {
                 carryAlpha = previewAlpha
-                expandUser(haptic = !dragTicked)
+                if (dragTarget is Content.Quick) openQuick(haptic = !dragTicked) else expandUser(haptic = !dragTicked)
             } else {
                 refresh()
             }
@@ -1369,7 +1591,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             if (close) {
                 collapse()
             } else {
-                if (userExpanded) bumpExpandTimeout()
+                if (userExpanded || quickOpen) bumpExpandTimeout()
                 if (notice != null) handler.postDelayed(noticeTimeout, NOTICE_MS)
                 applyStateAgain()
             }
@@ -1420,7 +1642,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     }
                     return true
                 }
-                if (shape == Shape.COMPACT) {
+                if (shape == Shape.COMPACT || shape == Shape.IDLE) {
                     sPress.target = 0.975f; startFrames()
                 }
                 handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
@@ -1442,6 +1664,12 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     !downOutside && canPushClose() && -dy > touchSlop && -dy > abs(dx) -> {
                         beginDrag(Drag.CLOSE)
                         updateDrag(dy)
+                    }
+                    // Leere Insel zur Seite schnippen ("rauskicken") → Schnellzugriff.
+                    shape == Shape.IDLE && abs(dx) > touchSlop * 1.5f && abs(dx) > abs(dy) -> {
+                        consumed = true
+                        release()
+                        kick()
                     }
                     // Neben der Insel (oder bei Lade-/Ton-Anzeige) runterwischen: Benachrichtigungsleiste.
                     dy > dp(26) && shape != Shape.EXPANDED -> {
@@ -1493,8 +1721,16 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         }
     }
 
+    /** Wegschnippen: Insel federt kurz in Wischrichtung und klappt dann den Schnellzugriff auf. */
+    private fun kick() {
+        sW.velocity += dp(900) // kurzer "Stups" in die Breite
+        startFrames()
+        openQuick()
+    }
+
     private fun onTap(x: Float, y: Float) {
         when (shape) {
+            Shape.IDLE -> openQuick()
             Shape.COMPACT -> when (content) {
                 is Content.Stack -> expandUser()
                 else -> {
@@ -1508,6 +1744,22 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     }
 
     private fun tapExpanded(x: Float, y: Float) {
+        when {
+            hitNote.contains(x, y) -> {
+                performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                collapse(); host.openNotes(); return
+            }
+            hitRec.contains(x, y) -> {
+                performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                collapse(); host.startRecording(); return
+            }
+            hitLastRec.contains(x, y) -> {
+                val u = prefs.lastRecordingUri
+                collapse()
+                if (u != null) host.launch(RecorderService.listenIntent(android.net.Uri.parse(u)))
+                return
+            }
+        }
         for ((rect, action) in actionHits) {
             if (rect.contains(x, y)) {
                 performHapticFeedback(HapticFeedbackConstants.CONFIRM)
@@ -1559,6 +1811,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             is Content.Notice -> {
                 val n = c.n
                 n.local?.invoke()
+                n.launch?.let { host.launch(it) }
                 send(n.contentIntent)
                 if (n.autoCancel) NotifListener.instance?.dismiss(n.key)
                 collapse()
@@ -1605,10 +1858,14 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         private const val MAX_STACK = 3
         private const val RUBBER_MAX_DP = 70f
         /** Ab diesem Anteil öffnet Loslassen die Insel. */
-        private const val OPEN_AT = 0.3f
+        private const val OPEN_AT = 0.22f
         /** Unter diesem Anteil schließt Loslassen die Insel. */
         private const val CLOSE_AT = 0.8f
         private const val ROW_DP = 62f
+        private const val FOOTER_DP = 52f
+        private const val TILE_DP = 74f
+        private const val WAVE_DP = 40f
+        private const val SAMSUNG_NOTES = "com.samsung.android.app.notes"
         private const val BUBBLE_GAP_DP = 7f
         private const val TRANSIENT_MS = 2800L
         private const val EXPANDED_MS = 8000L

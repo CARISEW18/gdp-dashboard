@@ -406,6 +406,47 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
         performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
     }
 
+    /**
+     * Neue Notiz: zuerst der Android-Weg "Notiz erstellen" direkt in Samsung Notes, sonst
+     * Samsung Notes öffnen, sonst irgendeine Notiz-App (z. B. Google Notizen).
+     */
+    override fun openNotes() {
+        val pm = packageManager
+        val candidates = listOfNotNull(
+            Intent(ACTION_CREATE_NOTE).setPackage(SAMSUNG_NOTES),
+            Intent(GMS_CREATE_NOTE).setPackage(SAMSUNG_NOTES),
+            pm.getLaunchIntentForPackage(SAMSUNG_NOTES),
+            Intent(ACTION_CREATE_NOTE),
+            Intent(GMS_CREATE_NOTE),
+            pm.getLaunchIntentForPackage("com.google.android.keep"),
+        )
+        for (i in candidates) {
+            if (i.resolveActivity(pm) == null) continue
+            if (startSafely(i)) return
+        }
+        IslandHub.postNotice(
+            NoticeInfo(
+                key = "notes:none", pkg = packageName, appLabel = "Notiz", icon = null, iconIsPerson = false,
+                title = "Keine Notiz-App gefunden", text = "Samsung Notes aus dem Galaxy Store installieren.",
+                contentIntent = null, autoCancel = false,
+            )
+        )
+    }
+
+    override fun startRecording() = RecorderService.start(this)
+
+    override fun launch(intent: Intent) {
+        startSafely(intent)
+    }
+
+    private fun startSafely(intent: Intent): Boolean = try {
+        startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "Start fehlgeschlagen: $intent", e)
+        false
+    }
+
     override fun onStatusBarVisibility(visible: Boolean) {
         val hidden = !visible
         if (hidden != statusBarHidden) {
@@ -416,5 +457,8 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
 
     companion object {
         private const val TAG = "Insel"
+        const val SAMSUNG_NOTES = "com.samsung.android.app.notes"
+        private const val ACTION_CREATE_NOTE = "android.intent.action.CREATE_NOTE"
+        private const val GMS_CREATE_NOTE = "com.google.android.gms.actions.CREATE_NOTE"
     }
 }

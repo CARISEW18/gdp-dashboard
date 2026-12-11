@@ -40,14 +40,17 @@ class MainActivity : Activity() {
 
         findViewById<Button>(R.id.btnListener).setOnClickListener { openListenerSettings() }
         findViewById<Button>(R.id.btnA11y).setOnClickListener { openAccessibilitySettings() }
+        findViewById<Button>(R.id.btnMic).setOnClickListener {
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
+        }
         findViewById<Button>(R.id.btnAppInfo).setOnClickListener {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
 
         val look = findViewById<LinearLayout>(R.id.cardLook)
         addSlider(look, "Transparenz", Prefs.TRANSPARENCY, 35, 0, 80, "%")
-        addSlider(look, "Breite", Prefs.WIDTH, 96, 50, 200, "dp")
-        addSlider(look, "Höhe", Prefs.HEIGHT, 32, 20, 50, "dp")
+        addSlider(look, "Breite", Prefs.WIDTH, Prefs.DEFAULT_WIDTH, 50, 200, "dp")
+        addSlider(look, "Höhe", Prefs.HEIGHT, Prefs.DEFAULT_HEIGHT, 20, 50, "dp")
         addSlider(look, "Nach oben / unten", Prefs.OFFSET_Y, 0, -30, 60, "dp")
         addSlider(look, "Nach links / rechts", Prefs.OFFSET_X, 0, -150, 150, "dp")
         addSwitch(look, "Insel immer zeigen", "Auch ohne Aktivität als kleine Pille um die Kamera", Prefs.SHOW_IDLE, true)
@@ -60,8 +63,8 @@ class MainActivity : Activity() {
             setOnClickListener {
                 prefs.put(Prefs.OFFSET_X, 0)
                 prefs.put(Prefs.OFFSET_Y, 0)
-                prefs.put(Prefs.WIDTH, 96)
-                prefs.put(Prefs.HEIGHT, 32)
+                prefs.put(Prefs.WIDTH, Prefs.DEFAULT_WIDTH)
+                prefs.put(Prefs.HEIGHT, Prefs.DEFAULT_HEIGHT)
                 recreate()
             }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)).apply { topMargin = dp(8) })
@@ -74,6 +77,8 @@ class MainActivity : Activity() {
         look.addView(diagView)
 
         val show = findViewById<LinearLayout>(R.id.cardShow)
+        appsRow = addLinkRow(show, "Apps in der Insel", "") { startActivity(Intent(this, AppsActivity::class.java)) }
+        addSwitch(show, "Schnellzugriff in der leeren Insel", "Runterziehen oder wegschnippen: Notiz (Samsung Notes) & Idee aufnehmen", Prefs.SHOW_QUICK, true)
         addSwitch(show, "Neue Benachrichtigungen", "Kurz ausgeklappt mit Absender und Text", Prefs.SHOW_NOTIFICATIONS, true)
         addSwitch(show, "Musik & Medien", "Cover, Equalizer und Steuerung", Prefs.SHOW_MEDIA, true)
         addSwitch(show, "Anrufe, Timer & Live-Aktivitäten", "Anrufdauer, Countdown, Navigation, Downloads", Prefs.SHOW_LIVE, true)
@@ -89,6 +94,12 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.testTimer).setOnClickListener { testTimer() }
         findViewById<Button>(R.id.testCharge).setOnClickListener { testCharging() }
         findViewById<Button>(R.id.testStack).setOnClickListener { testStack() }
+        findViewById<Button>(R.id.testQuick).setOnClickListener {
+            if (requireIsland()) {
+                IslandHub.openQuick()
+                Toast.makeText(this, "Geht nur, wenn gerade nichts in der Insel läuft", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     override fun onResume() {
@@ -117,11 +128,29 @@ class MainActivity : Activity() {
         return enabled.split(':').any { ComponentName.unflattenFromString(it) == me }
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        updateStatus()
+    }
+
     private fun updateStatus() {
         val ok = getColor(R.color.ok)
         val bad = getColor(R.color.bad)
         val l = listenerGranted()
         val a = a11yEnabled()
+        val mic = RecorderService.hasMic(this)
+        findViewById<TextView>(R.id.statusMic).apply {
+            text = if (mic) "✓ Erlaubt – „Idee aufnehmen“ startet sofort" else "Für „Idee aufnehmen“ im Schnellzugriff"
+            setTextColor(if (mic) ok else getColor(R.color.text_secondary))
+        }
+        findViewById<Button>(R.id.btnMic).visibility = if (mic) View.GONE else View.VISIBLE
+        val off = prefs.appModeCount(LivePolicy.MODE_OFF)
+        val always = prefs.appModeCount(LivePolicy.MODE_ALWAYS)
+        appsRow?.text = buildString {
+            append("Alle Apps")
+            if (off > 0) append(" · $off aus")
+            if (always > 0) append(" · $always immer")
+        }
         findViewById<TextView>(R.id.statusListener).apply {
             text = if (l) "✓ Erlaubt" else "Für Musik, Anrufe und Nachrichten"
             setTextColor(if (l) ok else getColor(R.color.text_secondary))
@@ -157,6 +186,28 @@ class MainActivity : Activity() {
     }
 
     // ---------------------------------------------------------------- Bausteine
+
+    private var appsRow: TextView? = null
+
+    /** Zeile mit Pfeil, die eine weitere Seite öffnet; gibt die Unterzeile zurück. */
+    private fun addLinkRow(parent: LinearLayout, label: String, hint: String, onClick: () -> Unit): TextView {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(64)
+            setPadding(0, dp(8), 0, dp(8))
+            isClickable = true
+            setOnClickListener { onClick() }
+        }
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(this).apply { text = label; textSize = 16f; setTextColor(currentPrimary()) })
+        val sub = TextView(this).apply { text = hint; textSize = 13f; setTextColor(getColor(R.color.text_secondary)) }
+        texts.addView(sub)
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(TextView(this).apply { text = "›"; textSize = 26f; setTextColor(getColor(R.color.text_secondary)) })
+        parent.addView(row)
+        return sub
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -329,7 +380,35 @@ class MainActivity : Activity() {
             else handler.postAtTime({ IslandHub.removeLive(key) }, key, next + 1500L)
         }
         post(0)
-        Toast.makeText(this, "Insel nach unten ziehen, um beide zu sehen", Toast.LENGTH_SHORT).show()
+        // Dritte Aktivität wie bei einer Liefer-App (laufende Meldung ohne besondere Kategorie).
+        val del = "test:delivery"
+        handler.removeCallbacksAndMessages(del)
+        IslandHub.putLive(
+            LiveInfo(
+                key = del,
+                pkg = packageName,
+                kind = LiveKind.GENERIC,
+                appLabel = "Lieferung",
+                appIcon = getDrawable(R.mipmap.ic_launcher),
+                smallIcon = getDrawable(R.drawable.ic_next),
+                bigIcon = null,
+                title = "Bestellung ist unterwegs",
+                text = "Ankunft in etwa 8 Minuten",
+                shortText = "8 Min",
+                color = NotifListener.GREEN,
+                chrono = false,
+                chronoBase = 0,
+                countDown = false,
+                progress = 0,
+                progressMax = 0,
+                indeterminate = false,
+                actions = emptyList(),
+                contentIntent = null,
+                priority = LivePolicy.priority(LiveKind.GENERIC, false),
+            )
+        )
+        handler.postAtTime({ IslandHub.removeLive(del) }, del, android.os.SystemClock.uptimeMillis() + 60_000L)
+        Toast.makeText(this, "Drei Aktivitäten – Insel nach unten ziehen, um alle zu sehen", Toast.LENGTH_SHORT).show()
     }
 
     private fun testCharging() {
@@ -337,5 +416,9 @@ class MainActivity : Activity() {
         val bm = getSystemService(android.os.BatteryManager::class.java)
         val level = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 80
         IslandHub.postTransient(Content.Charging(level))
+    }
+
+    companion object {
+        private const val REQ_MIC = 7
     }
 }

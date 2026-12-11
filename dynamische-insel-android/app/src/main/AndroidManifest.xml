@@ -1,13 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Kein INTERNET-Recht: Benachrichtigungen verlassen nie das Gerät. -->
+    <!-- Kein INTERNET-Recht: Benachrichtigungen und Aufnahmen verlassen nie das Gerät. -->
+
+    <!-- Nur für "Idee aufnehmen" (Sprachnotiz direkt in der Insel). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- Damit App-Namen und -Symbole anderer Apps geladen werden können. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- Notiz-Apps für "Notiz" im Schnellzugriff. -->
+        <package android:name="com.samsung.android.app.notes" />
+        <package android:name="com.google.android.keep" />
+        <intent>
+            <action android:name="android.intent.action.CREATE_NOTE" />
+        </intent>
+        <intent>
+            <action android:name="com.google.android.gms.actions.CREATE_NOTE" />
         </intent>
     </queries>
 
@@ -26,6 +40,25 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".AppsActivity"
+            android:exported="false"
+            android:label="Apps in der Insel" />
+
+        <!-- Unsichtbar: fragt nach dem Mikrofon / startet die Aufnahme aus dem Vordergrund. -->
+        <activity
+            android:name=".RecordActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Sprachaufnahme ("Idee aufnehmen"). -->
+        <service
+            android:name=".RecorderService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- Zeichnet die Insel als Overlay über der Statusleiste. -->
         <service

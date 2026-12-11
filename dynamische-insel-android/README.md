@@ -3,6 +3,15 @@
 Eine Android-App, die eine iPhone-ähnliche **Dynamische Insel** um die Frontkamera legt.
 Die Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
 
+**Neu in 1.4:**
+- **Wie beim iPhone 18 Pro:** Die Insel ist im Ruhezustand rund ein Viertel schmaler (74 statt 96 dp), und es laufen **bis zu drei Aktivitäten gleichzeitig**. Die wichtigste steht in der Insel, die zweite als Blase rechts, die dritte als Blase links.
+- **Alle Apps:** Jede App mit einer laufenden, sichtbaren Meldung kann jetzt in die Insel, zum Beispiel Lieferung, Fahrdienst, Training oder Spielstand, nicht mehr nur Anrufe, Timer und Downloads. Unter *Apps in der Insel* stellst du pro App ein: **Automatisch**, **Immer zeigen** (auch leise Hintergrund-Meldungen) oder **Aus** (gar nichts, auch keine Pop-ups).
+- **Leichter runterziehen:** Die Insel öffnet schon nach kürzerem Weg, die Greiffläche ist größer, und der Inhalt wird beim Ziehen schon sichtbar. Ein kurzes Zucken öffnet sie aber nicht.
+- **Schnellzugriff in der leeren Insel:** Ist nichts los, kannst du die Insel **runterziehen**, **zur Seite wegschnippen**, antippen oder lange drücken. Dann gibt es zwei große Kacheln:
+  - **Notiz**: öffnet **Samsung Notes**, wenn Samsung Notes das unterstützt direkt mit einer neuen Notiz. Ohne Samsung Notes wird eine andere Notiz-App oder Google Notizen geöffnet.
+  - **Idee**: startet sofort eine **Sprachaufnahme**. Sie läuft als Live-Aktivität in der Insel, mit Live-Wellenform, Zeit, *Pause* und *Fertig*. Die Datei landet als `.m4a` in **Recordings/Ideen** (zu finden in *Eigene Dateien* → *Audio*). Danach meldet die Insel „Idee gespeichert“, und ein Antippen spielt sie ab. Die letzte Idee lässt sich auch direkt im Schnellzugriff anhören.
+- Unter aufgeklappten Aktivitäten stehen jetzt auch **Notiz** und **Idee aufnehmen**.
+
 **Neu in 1.3:**
 - **Kein Zappeln mehr:** Die Insel wird jetzt in ein festes, bildschirmbreites Fenster gezeichnet, das sich nie seitlich bewegt. Berührungen laufen über ein eigenes, unsichtbares Fenster. Vorher wurde das Fenster bei jeder Größenänderung verschoben, und beim Aufklappen war es breiter als der Bildschirm. Dadurch ist die Insel kurz zur Seite gesprungen.
 - **Ziehen wie mit dem Finger festgehalten:** Nach unten ziehen öffnet, nach oben schieben schließt. Die Insel folgt dem Finger 1:1, mit Gummiband-Effekt am Ende, einem kleinen Klick (Vibration), sobald Loslassen öffnen bzw. schließen würde, und sie übernimmt beim Loslassen den Schwung des Fingers.
@@ -29,13 +38,16 @@ Die Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
 | ⬇️ Downloads | Fortschrittsring | Fortschrittsbalken + Prozent |
 | 🔋 Laden | Akku mit Blitz + Prozent (ca. 3 s) | – |
 | 🔕 Ton-Modus | Lautlos / Vibrieren / Ton an (ca. 3 s) | – |
-| 🗂 Mehrere gleichzeitig | wichtigste in der Insel, zweite als Blase daneben | alle untereinander: die wichtigste groß, weitere als Zeile (Musik mit ⏯) |
+| 🎙 Idee aufnehmen | rote Wellenform + Aufnahmezeit | große Zeit, Wellenform, *Pause* / *Fertig* |
+| 📦 Jede andere App (Lieferung, Fahrt, Training …) | App-Symbol + Kurztext | Titel, Text und Knöpfe der Meldung |
+| ✏️ Schnellzugriff (wenn nichts los ist) | – | Kacheln *Notiz* (Samsung Notes) und *Idee* (Sprachaufnahme), letzte Idee anhören |
+| 🗂 Mehrere gleichzeitig | wichtigste in der Insel, zweite als Blase rechts, dritte als Blase links | alle untereinander: die wichtigste groß, weitere als Zeile (Musik mit ⏯), darunter *Notiz* / *Idee aufnehmen* |
 
-Reihenfolge im Stapel: eingehender Anruf > laufender Anruf > Timer/Stoppuhr > Navigation > Musik (läuft) > Download > Musik (pausiert).
+Reihenfolge im Stapel: eingehender Anruf > Sprachaufnahme > laufender Anruf > Timer/Stoppuhr > Navigation/Live-Updates > andere Apps > Musik (läuft) > Download > Musik (pausiert).
 
-**Gesten:** Antippen oder **nach unten ziehen** klappt die Insel auf · **nach oben schieben** klappt sie zu (beides folgt dem Finger) · **neben** der Insel nach unten wischen öffnet die Benachrichtigungsleiste · außerhalb tippen schließt.
+**Gesten:** Antippen oder **nach unten ziehen** klappt die Insel auf · **nach oben schieben** klappt sie zu (beides folgt dem Finger) · **leere Insel** runterziehen, zur Seite **wegschnippen**, antippen oder lange drücken → Schnellzugriff mit Notiz & Idee · **neben** der Insel nach unten wischen öffnet die Benachrichtigungsleiste · außerhalb tippen schließt.
 
-Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Daten verschickt. Auf dem Sperrbildschirm zeigt sie nur „Neue Benachrichtigung“ statt des Inhalts.
+Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Daten verschickt. Auch Sprachaufnahmen bleiben nur auf dem Handy. Das Mikrofon ist ausschließlich aktiv, während die Insel rot „Idee wird aufgenommen“ zeigt. Auf dem Sperrbildschirm zeigt sie nur „Neue Benachrichtigung“ statt des Inhalts.
 
 ---
 
@@ -47,9 +59,10 @@ Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Date
 3. **App „Dynamische Insel“ öffnen** und die zwei Schritte oben abarbeiten:
    - **1 · Benachrichtigungszugriff → Erlauben** (für Musik, Anrufe, Timer, Nachrichten)
    - **2 · Bedienungshilfe → Öffnen** → *Installierte Apps* → *Dynamische Insel* → einschalten.
+   - **3 · Mikrofon → Erlauben** (optional, für „Idee aufnehmen“; sonst fragt Android bei der ersten Aufnahme).
 4. **Schalter ausgegraut / „Eingeschränkte Einstellung“?** Android schützt diese Rechte bei Apps, die nicht aus dem Play Store kommen:
    Einstellungen → Apps → Dynamische Insel → oben rechts **⋮** → **„Eingeschränkte Einstellungen zulassen“** → dann Schritt 1 und 2 nochmal.
-5. Fertig: Die Insel erscheint um die Kamera. Unter **Ausprobieren** gibt es Test-Knöpfe (Nachricht, Timer, Laden und „Stapel: Timer + Download“).
+5. Fertig: Die Insel erscheint um die Kamera. Unter **Ausprobieren** gibt es Test-Knöpfe (Nachricht, Timer, Laden, „Drei auf einmal“ und „Schnellzugriff“).
 6. **Update von einer älteren Version:** Das neue APK einfach drüber installieren. Einstellungen und Rechte bleiben erhalten.
 
 ### Tipps
@@ -60,6 +73,8 @@ Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Date
 - **Doppelte Pop-ups:** Android zeigt neue Nachrichten zusätzlich als eigenes Pop-up. Wer nur die Insel möchte, kann Pop-ups pro App abschalten
   (Einstellungen → Benachrichtigungen → App-Benachrichtigungen → App → „Als Pop-up anzeigen“ aus) oder in der Insel-App „Neue Benachrichtigungen“ ausschalten.
 - **Insel verschwindet nie / ist nie zu sehen?** Testweise „Bei offener Benachrichtigungsleiste“ und „Im Vollbild“ unter *Ausblenden* ausschalten.
+- **Zu viel in der Insel?** Unter *Apps in der Insel* die App auf **Aus** stellen. **Fehlt eine App?** Auf **Immer zeigen** stellen.
+- **Schnellzugriff stört beim Runterziehen der Benachrichtigungsleiste?** Er reagiert nur direkt auf der Kamera-Pille. Wer ihn nicht möchte, schaltet unter *Was die Insel anzeigt* „Schnellzugriff in der leeren Insel“ aus.
 - **Akku:** Die Insel zeichnet nur, wenn sich etwas bewegt. Bei ausgeschaltetem Bildschirm ist sie inaktiv.
 
 ---
@@ -71,9 +86,12 @@ Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Date
 | `IslandService.kt` | Bedienungshilfe-Dienst. Nur er darf ein Overlay (`TYPE_ACCESSIBILITY_OVERLAY`) **über** die Statusleiste legen. Er nutzt zwei Fenster: ein bildschirmbreites, nicht berührbares Zeichen-Fenster (ändert nur seine Höhe) und ein unsichtbares Touch-Fenster genau über der Insel. Findet das Kameraloch über `Display.getCutout()`, passt das Fenster an, blendet sich bei Querformat / offener Benachrichtigungsleiste aus, meldet Laden und Ton-Modus. |
 | `NotifListener.kt` | `NotificationListenerService`: erkennt Live-Aktivitäten (Anruf, Chronometer, Fortschritt, Android-16-Live-Updates), neue Benachrichtigungen und über `MediaSessionManager` die laufende Musik (inkl. Akzentfarbe aus dem Cover). |
 | `IslandView.kt` | Zeichnet alles selbst per Canvas (Glas-Look, Stapel-Blase), morpht mit Feder-Physik (`Spring.kt`) zwischen Ruhe → Kompakt → Ausgeklappt, blendet Inhalte über, verarbeitet Gesten (Ziehen folgt dem Finger 1:1, `VelocityTracker` gibt den Schwung an die Federn weiter). Nur die Fläche der Insel ist berührbar, der Rest des Bildschirms bleibt bedienbar. |
+| `LivePolicy.kt` | Entscheidet, welche laufende Meldung einer App in die Insel kommt (Kategorie, Wichtigkeit, System-App?) und mit welcher Priorität. Berücksichtigt die Einstellung pro App. |
+| `RecorderService.kt` / `RecordActivity.kt` | Sprachaufnahme als Vordergrund-Dienst (Mikrofon, AAC 128 kbit/s) über `MediaStore` nach *Recordings/Ideen*. Gestartet wird über eine unsichtbare Aktivität, weil Android das Mikrofon nur freigibt, wenn die App beim Start sichtbar ist. |
+| `AppsActivity.kt` | Liste aller Apps mit Suche und Modus pro App. |
 | `MainActivity.kt` | Einrichtung, Schieberegler, Schalter, Test-Knöpfe. |
 
-Keine Bibliotheken außer dem Android-SDK → APK ist ~100 KB groß.
+Keine Bibliotheken außer dem Android-SDK → APK ist ~150 KB groß.
 
 ### Selbst bauen
 

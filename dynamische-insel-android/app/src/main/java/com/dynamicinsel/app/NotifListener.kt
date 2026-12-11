@@ -104,6 +104,16 @@ class NotifListener : NotificationListenerService() {
         seen.remove(sbn.key)
     }
 
+    /** Nach Änderung der App-Auswahl alle laufenden Benachrichtigungen neu einordnen. */
+    fun reclassifyAll() {
+        IslandHub.clearLives()
+        try {
+            activeNotifications?.forEach { sbn -> classifyLive(sbn)?.let { IslandHub.putLive(it) } }
+        } catch (e: Exception) {
+            Log.w(TAG, "activeNotifications fehlgeschlagen", e)
+        }
+    }
+
     fun dismiss(key: String) {
         try {
             cancelNotification(key)
@@ -113,7 +123,10 @@ class NotifListener : NotificationListenerService() {
 
     // ------------------------------------------------------------------ Hinweise
 
+    private val prefs by lazy { Prefs(this) }
+
     private fun maybeNotice(sbn: StatusBarNotification, rankingMap: RankingMap?, isUpdate: Boolean) {
+        if (prefs.appMode(sbn.packageName) == LivePolicy.MODE_OFF) return
         val n = sbn.notification
         val skipFlags = Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE or
             Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_NO_CLEAR
@@ -220,16 +233,28 @@ class NotifListener : NotificationListenerService() {
         val callType = e.getInt(Notification.EXTRA_CALL_TYPE, 0)
         val incoming = isCall && (callType == 1 || (callType == 0 && n.fullScreenIntent != null && !chrono))
 
-        val kind = when {
-            incoming -> LiveKind.CALL_INCOMING
-            isCall && ongoing -> LiveKind.CALL
-            ongoing && chrono -> LiveKind.CHRONO
-            ongoing && (promoted || n.category == Notification.CATEGORY_NAVIGATION) -> LiveKind.GENERIC
-            ongoing && progMax > 0 -> LiveKind.PROGRESS
-            else -> return null
-        }
-
         val ai = appInfo(n)
+        val ranking = Ranking()
+        val importance = try {
+            if (currentRanking?.getRanking(sbn.key, ranking) == true) ranking.importance
+            else NotificationManager.IMPORTANCE_DEFAULT
+        } catch (_: Exception) {
+            NotificationManager.IMPORTANCE_DEFAULT
+        }
+        val systemApp = sbn.packageName in SYSTEM_PACKAGES ||
+            ((ai?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM != 0)
+        val hasTitle = !e.getCharSequence(Notification.EXTRA_TITLE).isNullOrBlank() ||
+            !e.getCharSequence(Notification.EXTRA_TEXT).isNullOrBlank()
+        val kind = LivePolicy.kind(
+            LivePolicy.Input(
+                ongoing = ongoing, chrono = chrono, promoted = promoted, category = n.category,
+                progressMax = progMax, indeterminate = indeterminate, isCall = isCall, incoming = incoming,
+                importance = importance, hasTitle = hasTitle, systemApp = systemApp,
+                mode = prefs.appMode(sbn.packageName),
+            )
+        ) ?: return null
+        val explicitLive = promoted || chrono || n.category == Notification.CATEGORY_NAVIGATION
+
         val label = appLabel(this, sbn.packageName, ai)
         val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
         val (title, text) = extractTexts(n, locked)
@@ -250,13 +275,7 @@ class NotifListener : NotificationListenerService() {
             .take(3)
             .map { ActionInfo(it.title.toString(), if (isCallKind) toneOf(it.title.toString()) else ActionInfo.NEUTRAL, it.actionIntent) }
 
-        val priority = when (kind) {
-            LiveKind.CALL_INCOMING -> 100
-            LiveKind.CALL -> 90
-            LiveKind.CHRONO -> 80
-            LiveKind.GENERIC -> 70
-            LiveKind.PROGRESS -> 50
-        }
+        val priority = LivePolicy.priority(kind, explicitLive)
 
         return LiveInfo(
             key = sbn.key,
@@ -414,6 +433,7 @@ class NotifListener : NotificationListenerService() {
         private const val TAG = "Insel"
         private const val PAUSE_GRACE_MS = 15_000L
         const val GREEN = 0xFF30D158.toInt()
+        const val RED = 0xFFFF453A.toInt()
         const val ORANGE = 0xFFFF9F0A.toInt()
         const val BLUE = 0xFF0A84FF.toInt()
         const val WHITE_ACCENT = 0xFFE5E5EA.toInt()
@@ -429,6 +449,12 @@ class NotifListener : NotificationListenerService() {
         private val iconCache = HashMap<String, Drawable?>()
 
         @Suppress("DEPRECATION")
+        /** Reine Systemdienste (USB, Hotspot, Gerätewartung …) gehören nicht in die Insel. */
+        private val SYSTEM_PACKAGES = setOf(
+            "android", "com.android.systemui", "com.android.settings", "com.samsung.android.lool",
+            "com.android.providers.media", "com.samsung.android.app.smartcapture",
+        )
+
         private fun appInfo(n: Notification): ApplicationInfo? = try {
             n.extras.getParcelable("android.appInfo", ApplicationInfo::class.java)
         } catch (_: Exception) {

@@ -1,0 +1,74 @@
+package com.dynamicinsel.app
+
+import android.app.NotificationManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Welche laufenden Benachrichtigungen in die Insel kommen. */
+class LivePolicyTest {
+
+    private fun input(
+        ongoing: Boolean = true,
+        chrono: Boolean = false,
+        promoted: Boolean = false,
+        category: String? = null,
+        progressMax: Int = 0,
+        indeterminate: Boolean = false,
+        isCall: Boolean = false,
+        incoming: Boolean = false,
+        importance: Int = NotificationManager.IMPORTANCE_DEFAULT,
+        hasTitle: Boolean = true,
+        systemApp: Boolean = false,
+        mode: Int = LivePolicy.MODE_AUTO,
+    ) = LivePolicy.Input(ongoing, chrono, promoted, category, progressMax, indeterminate, isCall, incoming,
+        importance, hasTitle, systemApp, mode)
+
+    @Test
+    fun callsTimersAndDownloads() {
+        assertEquals(LiveKind.CALL_INCOMING, LivePolicy.kind(input(ongoing = false, incoming = true)))
+        assertEquals(LiveKind.CALL, LivePolicy.kind(input(isCall = true)))
+        assertEquals(LiveKind.CHRONO, LivePolicy.kind(input(chrono = true)))
+        assertEquals(LiveKind.PROGRESS, LivePolicy.kind(input(progressMax = 100)))
+        assertEquals(LiveKind.PROGRESS, LivePolicy.kind(input(indeterminate = true, category = "progress")))
+        assertEquals(LiveKind.GENERIC, LivePolicy.kind(input(category = "navigation", importance = 2)))
+        assertEquals(LiveKind.GENERIC, LivePolicy.kind(input(promoted = true, importance = 2)))
+    }
+
+    @Test
+    fun anyAppWithVisibleOngoingNotificationShowsUp() {
+        // z. B. Lieferdienst, Fahrdienst, Spielstand – ohne besondere Kategorie
+        assertEquals(LiveKind.GENERIC, LivePolicy.kind(input()))
+        assertEquals(LiveKind.GENERIC, LivePolicy.kind(input(category = "workout", importance = 2)))
+    }
+
+    @Test
+    fun backgroundNoiseStaysOut() {
+        assertNull(LivePolicy.kind(input(ongoing = false)))
+        assertNull(LivePolicy.kind(input(importance = NotificationManager.IMPORTANCE_LOW)))
+        assertNull(LivePolicy.kind(input(category = "service")))
+        assertNull(LivePolicy.kind(input(category = "transport")))
+        assertNull(LivePolicy.kind(input(systemApp = true)))
+        assertNull(LivePolicy.kind(input(hasTitle = false)))
+    }
+
+    @Test
+    fun perAppModes() {
+        // "Immer zeigen" holt auch leise Dienste in die Insel …
+        assertEquals(LiveKind.GENERIC, LivePolicy.kind(input(category = "service", importance = 1, mode = LivePolicy.MODE_ALWAYS)))
+        // … aber nicht abgeschlossene Meldungen.
+        assertNull(LivePolicy.kind(input(ongoing = false, mode = LivePolicy.MODE_ALWAYS)))
+        // "Aus" blendet alles aus, sogar Timer und Anrufe.
+        assertNull(LivePolicy.kind(input(chrono = true, mode = LivePolicy.MODE_OFF)))
+        assertNull(LivePolicy.kind(input(incoming = true, mode = LivePolicy.MODE_OFF)))
+    }
+
+    @Test
+    fun priorities() {
+        val order = listOf(LiveKind.CALL_INCOMING, LiveKind.RECORDING, LiveKind.CALL, LiveKind.CHRONO, LiveKind.GENERIC, LiveKind.PROGRESS)
+            .map { LivePolicy.priority(it, explicit = true) }
+        assertEquals(order.sortedDescending(), order)
+        assertTrue(LivePolicy.priority(LiveKind.GENERIC, true) > LivePolicy.priority(LiveKind.GENERIC, false))
+    }
+}

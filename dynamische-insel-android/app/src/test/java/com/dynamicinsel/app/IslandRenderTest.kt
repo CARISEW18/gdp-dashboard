@@ -49,7 +49,7 @@ class IslandRenderTest {
     private val outDir = File(System.getProperty("shots.dir") ?: "screenshots").apply { mkdirs() }
     private val density get() = app.resources.displayMetrics.density
     private val screenW = 1080
-    private val sceneH = 860
+    private val sceneH = 1040
     private val holeCy = 56f
     private val holeR = 19f
 
@@ -57,10 +57,16 @@ class IslandRenderTest {
         var h = 2
         var touchArea: Rect? = null
         var shadeOpened = 0
+        var notes = 0
+        var recordings = 0
+        var launched = 0
         override fun requestDisplayHeight(height: Int) { h = height }
         override fun requestTouchArea(area: Rect?) { touchArea = area?.let { Rect(it) } }
         override fun openNotificationShade() { shadeOpened++ }
         override fun onStatusBarVisibility(visible: Boolean) {}
+        override fun openNotes() { notes++ }
+        override fun startRecording() { recordings++ }
+        override fun launch(intent: android.content.Intent) { launched++ }
     }
 
     private lateinit var host: FakeHost
@@ -73,7 +79,7 @@ class IslandRenderTest {
         view = IslandView(app, host)
         idleH = 32 * density
         top = holeCy - idleH / 2f
-        view.setGeometry(screenW, screenW / 2f, top, 96 * density, idleH)
+        view.setGeometry(screenW, screenW / 2f, top, Prefs.DEFAULT_WIDTH * density, idleH)
     }
 
     private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
@@ -238,6 +244,49 @@ class IslandRenderTest {
         big = person("M", 0xFF5E5CE6.toInt()), prio = 100,
     )
 
+    private fun download(pct: Int = 64) = live(LiveKind.PROGRESS, "dl", "Urlaubsfotos.zip", "Wird heruntergeladen …",
+        NotifListener.BLUE, false, progress = pct, max = 100, prio = 50)
+
+    /** Wie RecorderService.publish(): laufende Sprachaufnahme als Live-Aktivität. */
+    private fun recording(paused: Boolean = false) = LiveInfo(
+        key = RecorderService.KEY, pkg = app.packageName, kind = LiveKind.RECORDING, appLabel = "Sprachaufnahme",
+        appIcon = null, smallIcon = app.getDrawable(R.drawable.ic_mic), bigIcon = null,
+        title = if (paused) "Aufnahme pausiert" else "Idee wird aufgenommen", text = "Speichert in „Recordings/Ideen“",
+        shortText = if (paused) "0:47" else null, color = NotifListener.RED, chrono = !paused,
+        chronoBase = System.currentTimeMillis() - 47_000, countDown = false, progress = 0, progressMax = 0,
+        indeterminate = false,
+        actions = listOf(ActionInfo(if (paused) "Weiter" else "Pause", ActionInfo.NEUTRAL, null),
+            ActionInfo("Fertig", ActionInfo.NEGATIVE, null)),
+        contentIntent = null, priority = LivePolicy.priority(LiveKind.RECORDING, true),
+    )
+
+    /** Pegel wie beim Sprechen: Silben mit kurzen Pausen. */
+    private fun speak(n: Int = 64) {
+        IslandHub.clearLevels()
+        for (i in 0 until n) {
+            val syllable = kotlin.math.abs(kotlin.math.sin(i * 0.55)).toFloat()
+            val pause = if (i % 17 in 13..16) 0.08f else 1f
+            IslandHub.pushLevel((0.12f + 0.8f * syllable * pause * (0.7f + 0.3f * ((i * 7919) % 10) / 10f)))
+        }
+    }
+
+    /** Punkt in einer Kachel des Schnellzugriffs (0 = Notiz, 1 = Idee aufnehmen). */
+    private fun quickTile(i: Int): Pair<Float, Float> {
+        scene(0.25f)
+        val b = view.islandBounds
+        val pad = 14 * density
+        val tw = (b.width() - 2 * pad - 10 * density) / 2f
+        val x = b.left + pad + tw / 2f + i * (tw + 10 * density)
+        val y = b.top + pad + 37 * density
+        return x to y
+    }
+
+    private fun tapAt(x: Float, y: Float) {
+        touch(MotionEvent.ACTION_DOWN, x, y)
+        idle(60)
+        touch(MotionEvent.ACTION_UP, x, y)
+    }
+
     private fun notice() = NoticeInfo(
         key = "n1", pkg = "demo.chat", appLabel = "Messenger", icon = person("L", 0xFF34C759.toInt()), iconIsPerson = true,
         title = "Lena", text = "Bist du heute Abend dabei? Wir treffen uns um 19 Uhr beim Italiener am Markt.",
@@ -290,8 +339,7 @@ class IslandRenderTest {
         tapIsland(); idle(1500); shot("11-anruf-ausgeklappt")
         swipeUp(); idle(1500)
 
-        view.onLivesChanged(listOf(live(LiveKind.PROGRESS, "dl", "Urlaubsfotos.zip", "Wird heruntergeladen …",
-            NotifListener.BLUE, false, progress = 64, max = 100, prio = 50)))
+        view.onLivesChanged(listOf(download()))
         view.onMediaChanged(null)
         idle(1500); shot("12-download")
 
@@ -301,7 +349,111 @@ class IslandRenderTest {
         view.onTransient(Content.Ringer(AudioManager.RINGER_MODE_SILENT)); idle(1200); shot("14-lautlos")
         idle(4000)
         assertEquals(IslandView.Shape.IDLE, view.shape)
-        assertNull(host.touchArea)
+        // Leere Insel bleibt greifbar (Schnellzugriff), aber nur ein kleiner Bereich um die Kamera.
+        val area = host.touchArea!!
+        assertTrue(area.width() < 140 * density)
+        assertTrue(area.bottom < top + idleH + 30 * density)
+
+        // Schnellzugriff aufziehen.
+        pullDown(110f, steps = 4) { idle(30) }; idle(300); shot("16-schnellzugriff-ziehen")
+        lift(); idle(1500); shot("17-schnellzugriff")
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        assertEquals(Content.Quick, view.content)
+        swipeUp(); idle(1500)
+        assertEquals(IslandView.Shape.IDLE, view.shape)
+
+        // Sprachaufnahme läuft: kompakt mit Pegel, aufgeklappt mit großer Wellenform.
+        speak()
+        view.onLivesChanged(listOf(recording())); idle(1500); shot("18-aufnahme")
+        tapIsland(); idle(1500); speak(); scene(0.25f); shot("19-aufnahme-ausgeklappt")
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        swipeUp(); idle(1500)
+
+        // iPhone 18: bis zu drei Aktivitäten gleichzeitig (Blasen links und rechts).
+        view.onMediaChanged(media())
+        view.onLivesChanged(listOf(recording(), download())); idle(1500); shot("20-drei-aktivitaeten")
+        val three = view.content as Content.Stack
+        assertEquals(3, three.items.size)
+        assertTrue(host.touchArea!!.left < cx - 150 * density)
+        tapIsland(); idle(1500); shot("21-drei-ausgeklappt")
+        assertEquals(3, (view.content as Content.Stack).items.size)
+        swipeUp(); idle(1500)
+        view.onLivesChanged(emptyList()); view.onMediaChanged(null); idle(1500)
+        IslandHub.clearLevels()
+    }
+
+    @Test
+    fun emptyIslandPullOpensQuickAccess() {
+        setup()
+        idle(1500)
+        pullDown(120f); lift(); idle(1500)
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        assertEquals(Content.Quick, view.content)
+        assertEquals(0, host.shadeOpened)
+        // Kurzer Zug springt zurück.
+        swipeUp(); idle(1500)
+        pullDown(slop + 12f, steps = 3) { idle(60) }; lift(); idle(1500)
+        assertEquals(IslandView.Shape.IDLE, view.shape)
+    }
+
+    @Test
+    fun emptyIslandFlickSidewaysOpensQuickAccess() {
+        setup()
+        idle(1500)
+        scene(0.25f)
+        val y = top + idleH / 2f
+        touch(MotionEvent.ACTION_DOWN, cx, y)
+        for (i in 1..4) { idle(10); touch(MotionEvent.ACTION_MOVE, cx + 30f * i, y + 2f) }
+        touch(MotionEvent.ACTION_UP, cx + 120f, y + 2f)
+        idle(1500)
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        assertEquals(Content.Quick, view.content)
+        assertEquals(0, host.shadeOpened)
+    }
+
+    @Test
+    fun quickAccessOpensNotesAndRecorder() {
+        setup()
+        idle(1500)
+        tapIsland(); idle(1500)
+        assertEquals(Content.Quick, view.content)
+        val (nx, ny) = quickTile(0)
+        tapAt(nx, ny); idle(1500)
+        assertEquals(1, host.notes)
+        assertEquals(IslandView.Shape.IDLE, view.shape)
+
+        tapIsland(); idle(1500)
+        val (rx, ry) = quickTile(1)
+        tapAt(rx, ry); idle(1500)
+        assertEquals(1, host.recordings)
+        assertEquals(1, host.notes)
+        assertEquals(IslandView.Shape.IDLE, view.shape)
+    }
+
+    @Test
+    fun quickAccessCanBeSwitchedOff() {
+        val prefs = Prefs(app)
+        prefs.put(Prefs.SHOW_QUICK, false)
+        try {
+            setup()
+            idle(1500)
+            assertNull(host.touchArea)
+            view.onOpenQuick(); idle(1500)
+            assertEquals(IslandView.Shape.IDLE, view.shape)
+        } finally {
+            prefs.put(Prefs.SHOW_QUICK, true)
+        }
+    }
+
+    @Test
+    fun quickAccessGivesWayToActivities() {
+        setup()
+        idle(1500)
+        view.onOpenQuick(); idle(1500)
+        assertEquals(Content.Quick, view.content)
+        // Kommt etwas Echtes dazu, zeigt die Insel das statt des Schnellzugriffs.
+        view.onLivesChanged(listOf(timer())); idle(1500)
+        assertTrue(view.content is Content.Stack)
     }
 
     @Test
@@ -438,6 +590,10 @@ class IslandRenderTest {
         tapIsland(); rec(1800)
         swipeUp(); rec(600)
         view.onLivesChanged(emptyList()); rec(1000)
+        // Leere Insel runterziehen → Schnellzugriff mit Notiz & Idee
+        pullDown(150f, steps = 14) { idle(FRAME_MS); frame() }
+        lift(); rec(1600)
+        swipeUp(); rec(900)
     }
 
     @Test
@@ -445,12 +601,58 @@ class IslandRenderTest {
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         val root = activity.window.decorView
         val w = 1080
-        val h = 3400
+        val h = 4800
         root.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.AT_MOST))
         root.layout(0, 0, w, root.measuredHeight)
         val bmp = Bitmap.createBitmap(w, root.measuredHeight, Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bmp))
         FileOutputStream(File(outDir, "00-einstellungen.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    fun appsScreen() {
+        val spm = shadowOf(app.packageManager)
+        val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+        val demo = listOf("demo.food" to "Lieferdienst", "demo.nav" to "Navigation", "demo.fit" to "Fitness",
+            "demo.taxi" to "Fahrdienst", "demo.score" to "Live-Ergebnisse", "demo.chat" to "Messenger")
+        for ((pkg, label) in demo) {
+            val ai = android.content.pm.ApplicationInfo().apply { packageName = pkg; nonLocalizedLabel = label }
+            spm.installPackage(android.content.pm.PackageInfo().apply { packageName = pkg; applicationInfo = ai })
+            spm.addResolveInfoForIntent(launcher, android.content.pm.ResolveInfo().apply {
+                activityInfo = android.content.pm.ActivityInfo().apply { packageName = pkg; name = "$pkg.Main"; applicationInfo = ai }
+            })
+        }
+        val prefs = Prefs(app)
+        prefs.setAppMode("demo.chat", LivePolicy.MODE_OFF)
+        prefs.setAppMode("demo.score", LivePolicy.MODE_ALWAYS)
+        assertEquals(1, prefs.appModeCount(LivePolicy.MODE_OFF))
+        try {
+            val activity = Robolectric.buildActivity(AppsActivity::class.java).setup().get()
+            // Die App-Liste lädt im Hintergrund.
+            val list = activity.window.decorView.findViewsOfType(android.widget.ListView::class.java).single()
+            var tries = 0
+            while (list.adapter.count == 0 && tries++ < 50) { Thread.sleep(20); shadowOf(Looper.getMainLooper()).idle() }
+            assertEquals(demo.size, list.adapter.count)
+            val root = activity.window.decorView
+            root.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1500, View.MeasureSpec.EXACTLY))
+            root.layout(0, 0, 1080, 1500)
+            val bmp = Bitmap.createBitmap(1080, 1500, Bitmap.Config.ARGB_8888)
+            root.draw(Canvas(bmp))
+            FileOutputStream(File(outDir, "00-apps.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } finally {
+            prefs.setAppMode("demo.chat", LivePolicy.MODE_AUTO)
+            prefs.setAppMode("demo.score", LivePolicy.MODE_AUTO)
+        }
+    }
+
+    private fun <T : View> View.findViewsOfType(type: Class<T>): List<T> {
+        val out = ArrayList<T>()
+        fun walk(v: View) {
+            if (type.isInstance(v)) out += type.cast(v)!!
+            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+        }
+        walk(this)
+        return out
     }
 
     companion object {

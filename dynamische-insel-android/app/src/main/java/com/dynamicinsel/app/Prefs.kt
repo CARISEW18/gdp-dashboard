@@ -10,8 +10,9 @@ class Prefs(context: Context) {
     private fun int(key: String, def: Int) = sp.getInt(key, def)
     private fun bool(key: String, def: Boolean) = sp.getBoolean(key, def)
 
-    val widthDp get() = int(WIDTH, 96)
-    val heightDp get() = int(HEIGHT, 32)
+    /** Wie beim iPhone 18 Pro rund ein Viertel schmaler als früher (96 dp). */
+    val widthDp get() = int(WIDTH, DEFAULT_WIDTH)
+    val heightDp get() = int(HEIGHT, DEFAULT_HEIGHT)
     val offsetXDp get() = int(OFFSET_X, 0)
     val offsetYDp get() = int(OFFSET_Y, 0)
     /** 0 = tiefschwarz wie beim iPhone, 80 = sehr durchsichtig. */
@@ -26,6 +27,23 @@ class Prefs(context: Context) {
     val hideLandscape get() = bool(HIDE_LANDSCAPE, true)
     val hideShade get() = bool(HIDE_SHADE, true)
     val hideFullscreen get() = bool(HIDE_FULLSCREEN, false)
+    /** Leere Insel runterziehen / wegschnippen → Notiz & Sprachaufnahme. */
+    val showQuick get() = bool(SHOW_QUICK, true)
+
+    /** Pro App: automatisch / immer zeigen / aus. */
+    fun appMode(pkg: String) = sp.getInt(APP_MODE_PREFIX + pkg, LivePolicy.MODE_AUTO)
+    fun setAppMode(pkg: String, mode: Int) {
+        if (mode == LivePolicy.MODE_AUTO) sp.edit().remove(APP_MODE_PREFIX + pkg).apply()
+        else sp.edit().putInt(APP_MODE_PREFIX + pkg, mode).apply()
+    }
+    fun appModeCount(mode: Int) = sp.all.count { (k, v) -> k.startsWith(APP_MODE_PREFIX) && v == mode }
+
+    /** Letzte Ideen-Aufnahme (für "Letzte Idee anhören"). */
+    val lastRecordingUri get() = sp.getString(LAST_REC_URI, null)
+    val lastRecordingMs get() = sp.getLong(LAST_REC_MS, 0L)
+    val lastRecordingAt get() = sp.getLong(LAST_REC_AT, 0L)
+    fun putLastRecording(uri: String, durationMs: Long, at: Long) =
+        sp.edit().putString(LAST_REC_URI, uri).putLong(LAST_REC_MS, durationMs).putLong(LAST_REC_AT, at).apply()
 
     fun put(key: String, value: Int) = sp.edit().putInt(key, value).apply()
     fun put(key: String, value: Boolean) = sp.edit().putBoolean(key, value).apply()
@@ -45,5 +63,12 @@ class Prefs(context: Context) {
         const val HIDE_LANDSCAPE = "hide_landscape"
         const val HIDE_SHADE = "hide_shade"
         const val HIDE_FULLSCREEN = "hide_fullscreen"
+        const val SHOW_QUICK = "show_quick"
+        const val APP_MODE_PREFIX = "app_mode_"
+        const val LAST_REC_URI = "last_rec_uri"
+        const val LAST_REC_MS = "last_rec_ms"
+        const val LAST_REC_AT = "last_rec_at"
+        const val DEFAULT_WIDTH = 74
+        const val DEFAULT_HEIGHT = 32
     }
 }

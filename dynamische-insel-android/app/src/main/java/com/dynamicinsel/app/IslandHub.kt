@@ -13,6 +13,7 @@ object IslandHub {
         fun onNotice(notice: NoticeInfo)
         fun onNoticeRemoved(key: String)
         fun onTransient(content: Content)
+        fun onOpenQuick() {}
     }
 
     var listener: Listener? = null
@@ -46,13 +47,20 @@ object IslandHub {
         listener?.onLivesChanged(lives.values.toList())
     }
 
+    /** Apps, die gerade etwas in der Insel zeigen. */
+    fun livePackages(): Set<String> = lives.values.map { it.pkg }.toSet() + listOfNotNull(media?.pkg)
+
     fun removeLive(key: String) {
         if (lives.remove(key) != null) listener?.onLivesChanged(lives.values.toList())
     }
 
     fun clearLives(keepTests: Boolean = true) {
         val it = lives.keys.iterator()
-        while (it.hasNext()) if (!(keepTests && it.next().startsWith("test:"))) it.remove()
+        while (it.hasNext()) {
+            val k = it.next()
+            // Eigene Aktivitäten (Test, Sprachaufnahme) kommen nicht aus Benachrichtigungen.
+            if (!(keepTests && k.startsWith("test:")) && !k.startsWith("rec:")) it.remove()
+        }
         listener?.onLivesChanged(lives.values.toList())
     }
 
@@ -66,5 +74,32 @@ object IslandHub {
 
     fun postTransient(c: Content) {
         listener?.onTransient(c)
+    }
+
+    fun openQuick() {
+        listener?.onOpenQuick()
+    }
+
+    // ---------------------------------------------------------------- Pegel der Sprachaufnahme
+
+    /** Ringpuffer der letzten Lautstärke-Werte (0…1) für die Wellenform. */
+    val recLevels = FloatArray(64)
+    var recLevelPos = 0
+        private set
+
+    fun pushLevel(v: Float) {
+        recLevels[recLevelPos % recLevels.size] = v.coerceIn(0f, 1f)
+        recLevelPos++
+    }
+
+    /** i = 0 → neuester Wert. */
+    fun level(i: Int): Float {
+        if (i >= recLevelPos || i >= recLevels.size) return 0f
+        return recLevels[(recLevelPos - 1 - i).mod(recLevels.size)]
+    }
+
+    fun clearLevels() {
+        recLevels.fill(0f)
+        recLevelPos = 0
     }
 }
