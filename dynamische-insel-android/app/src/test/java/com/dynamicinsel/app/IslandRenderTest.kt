@@ -27,6 +27,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 import java.io.File
 import java.io.FileOutputStream
 import java.time.Duration
@@ -282,6 +283,9 @@ class IslandRenderTest {
 
     @Test
     fun animationFrames() {
+        // Choreographer nur im Takt der (Test-)Uhr laufen lassen → realistische Animation.
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(FRAME_MS / 2))
         setup()
         val dir = File(outDir, "frames").apply { deleteRecursively(); mkdirs() }
         var i = 0

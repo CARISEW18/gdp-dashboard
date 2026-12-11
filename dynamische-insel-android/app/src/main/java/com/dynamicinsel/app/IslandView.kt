@@ -328,7 +328,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private fun targetWidth(s: Shape, c: Content): Float = when (s) {
         Shape.HIDDEN -> idleH * 0.6f
         Shape.IDLE -> idleW
-        Shape.COMPACT -> min(idleW + 2f * compactSlot(c), screenW - dp(16))
+        Shape.COMPACT -> min(compactGap() + 2f * compactSlot(c), screenW - dp(16))
         Shape.EXPANDED -> expandedWidth()
     }
 
@@ -342,6 +342,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             else -> idleH
         }
     }
+
+    /** Freier Platz in der Mitte (über der Kamera) in der kompakten Ansicht. */
+    private fun compactGap() = min(idleW, max(idleH * 2.2f, dp(56)))
 
     private fun compactSlot(c: Content): Float {
         val icon = idleH + dp(4)
@@ -491,7 +494,17 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
         val now = SystemClock.uptimeMillis()
         val elapsed = (now - transitionStart).toFloat()
-        val oldAlpha = old?.let { it.alpha * (1f - elapsed / FADE_OUT_MS).coerceIn(0f, 1f) } ?: 0f
+        val oldAlpha = old?.let { o ->
+            var a = o.alpha * (1f - elapsed / FADE_OUT_MS).coerceIn(0f, 1f)
+            // Beim Zusammenklappen verschwindet der alte Inhalt mit der schrumpfenden Insel.
+            val oldH = targetHeight(o.shape, o.content)
+            val newH = sH.target
+            if (oldH > newH + 1f) {
+                val f = ((sH.value - newH) / (oldH - newH)).coerceIn(0f, 1f)
+                a *= f * f * f
+            }
+            a
+        } ?: 0f
         val newAlpha = currentContentAlpha(now)
         if (oldAlpha <= 0f && newAlpha <= 0f) return
 

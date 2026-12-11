@@ -3,6 +3,12 @@
 Eine Android-App, die eine iPhone-ähnliche **Dynamische Insel** um die Frontkamera legt.
 Die schwarze Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
 
+![Animation](screenshots/insel-animation.gif)
+
+![Alle Zustände](screenshots/uebersicht.png)
+
+*(Die Bilder werden mit `./gradlew testDebugUnitTest` aus dem echten App-Code gerendert. Statusleiste und Hintergrund sind nachgestellt.)*
+
 | Was | Kompakt (klein) | Ausgeklappt (antippen) |
 |---|---|---|
 | 🎵 Musik (Spotify, YouTube Music, …) | Cover + animierter Equalizer in Cover-Farbe | Titel, Interpret, Fortschritt (antippen zum Spulen), ⏮ ⏯ ⏭ |
