@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -17,8 +18,11 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import org.robolectric.RuntimeEnvironment
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,13 +54,11 @@ class IslandRenderTest {
     private val holeR = 19f
 
     private class FakeHost : IslandView.Host {
-        var w = 2
         var h = 2
-        var touchable = false
+        var touchArea: Rect? = null
         var shadeOpened = 0
-        override fun requestWindow(width: Int, height: Int, touchable: Boolean) {
-            w = width; h = height; this.touchable = touchable
-        }
+        override fun requestDisplayHeight(height: Int) { h = height }
+        override fun requestTouchArea(area: Rect?) { touchArea = area?.let { Rect(it) } }
         override fun openNotificationShade() { shadeOpened++ }
         override fun onStatusBarVisibility(visible: Boolean) {}
     }
@@ -71,7 +73,7 @@ class IslandRenderTest {
         view = IslandView(app, host)
         idleH = 32 * density
         top = holeCy - idleH / 2f
-        view.setGeometry(screenW, top, 96 * density, idleH)
+        view.setGeometry(screenW, screenW / 2f, top, 96 * density, idleH)
     }
 
     private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
@@ -107,16 +109,13 @@ class IslandRenderTest {
         c.drawCircle(screenW / 2f, holeCy, holeR, p)
         p.color = 0xFF1A1A2A.toInt()
         c.drawCircle(screenW / 2f, holeCy, holeR * 0.55f, p)
-        // Insel-Fenster an seiner echten Position
+        // Zeichen-Fenster: bildschirmbreit, oben links
         view.measure(
-            View.MeasureSpec.makeMeasureSpec(host.w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(screenW, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(host.h, View.MeasureSpec.EXACTLY),
         )
-        view.layout(0, 0, host.w, host.h)
-        c.save()
-        c.translate(screenW / 2f - host.w / 2, 0f)
+        view.layout(0, 0, screenW, host.h)
         view.draw(c)
-        c.restore()
         return bmp
     }
 
@@ -137,38 +136,40 @@ class IslandRenderTest {
         ev.recycle()
     }
 
+    private val cx get() = screenW / 2f
+    private val slop get() = ViewConfiguration.get(app).scaledTouchSlop
+
     private fun tapIsland() {
         scene(0.25f) // damit die Trefferflächen gesetzt sind
-        val x = host.w / 2f
+        val x = cx
         val y = top + idleH / 2f
         touch(MotionEvent.ACTION_DOWN, x, y)
         idle(60)
         touch(MotionEvent.ACTION_UP, x, y)
     }
 
-    /** Finger auf die Insel legen und schrittweise nach unten ziehen (ohne loszulassen). */
-    private fun pullDown(dist: Float, steps: Int = 6, x: Float = host.w / 2f, perStep: () -> Unit = { idle(16) }) {
+    private var lastY = 0f
+
+    /** Finger aufsetzen und schrittweise ziehen (ohne loszulassen). dist > 0 = nach unten. */
+    private fun pullDown(dist: Float, steps: Int = 6, x: Float = cx, fromY: Float = top + idleH / 2f,
+                         perStep: () -> Unit = { idle(16) }) {
         scene(0.25f)
-        val y = top + idleH / 2f
-        touch(MotionEvent.ACTION_DOWN, x, y)
+        touch(MotionEvent.ACTION_DOWN, x, fromY)
         for (i in 1..steps) {
             perStep()
-            touch(MotionEvent.ACTION_MOVE, x, y + dist * i / steps)
+            lastY = fromY + dist * i / steps
+            touch(MotionEvent.ACTION_MOVE, x, lastY)
         }
     }
 
-    private fun lift(dist: Float, x: Float = host.w / 2f) {
-        touch(MotionEvent.ACTION_UP, x, top + idleH / 2f + dist)
+    private fun lift(x: Float = cx) {
+        touch(MotionEvent.ACTION_UP, x, lastY)
     }
 
+    /** Aufgeklappte Insel nach oben schieben und loslassen. */
     private fun swipeUp() {
-        scene(0.25f)
-        val x = host.w / 2f
-        val y = top + 60f
-        touch(MotionEvent.ACTION_DOWN, x, y)
-        idle(16); touch(MotionEvent.ACTION_MOVE, x, y - 30f)
-        idle(16); touch(MotionEvent.ACTION_MOVE, x, y - 90f)
-        idle(16); touch(MotionEvent.ACTION_UP, x, y - 90f)
+        pullDown(-200f, steps = 8, fromY = top + 220f)
+        lift()
     }
 
     // ------------------------------------------------------------ Beispieldaten
@@ -269,7 +270,7 @@ class IslandRenderTest {
         pullDown(170f); idle(400); shot("06-runterziehen")
         assertEquals(IslandView.Shape.COMPACT, view.shape)
         // … und klappt beim Loslassen auf, mit beiden Aktivitäten untereinander.
-        lift(170f); idle(1500); shot("07-gestapelt-ausgeklappt")
+        lift(); idle(1500); shot("07-gestapelt-ausgeklappt")
         assertEquals(IslandView.Shape.EXPANDED, view.shape)
         assertEquals(2, (view.content as Content.Stack).items.size)
         assertEquals(0, host.shadeOpened)
@@ -277,7 +278,7 @@ class IslandRenderTest {
         assertEquals(IslandView.Shape.COMPACT, view.shape)
 
         // Nur ein kurzes Stück ziehen → springt zurück.
-        pullDown(50f, steps = 3); lift(50f); idle(1500)
+        pullDown(50f, steps = 3); lift(); idle(1500)
         assertEquals(IslandView.Shape.COMPACT, view.shape)
         view.onMediaChanged(null)
         idle(1500); shot("08-timer")
@@ -300,16 +301,49 @@ class IslandRenderTest {
         view.onTransient(Content.Ringer(AudioManager.RINGER_MODE_SILENT)); idle(1200); shot("14-lautlos")
         idle(4000)
         assertEquals(IslandView.Shape.IDLE, view.shape)
-        assertTrue(!host.touchable)
+        assertNull(host.touchArea)
     }
 
     @Test
     fun pullDownOnIslandOpensIt() {
         setup()
         view.onMediaChanged(media()); idle(1500)
-        pullDown(180f); lift(180f); idle(1500)
+        pullDown(180f); lift(); idle(1500)
         assertEquals(IslandView.Shape.EXPANDED, view.shape)
         assertEquals(0, host.shadeOpened)
+    }
+
+    @Test
+    fun dragFollowsFingerOneToOne() {
+        setup()
+        view.onMediaChanged(media()); idle(1500)
+        assertNotNull(host.touchArea)
+        pullDown(150f); idle(300); scene(0.25f)
+        val expected = idleH + (150f - slop)
+        assertEquals(expected, view.islandBounds.height(), 2f)
+        // Zeichen-Fenster ist schon groß genug für die aufgeklappte Insel
+        assertTrue(host.h > top + 300f)
+        lift(); idle(1500)
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+    }
+
+    @Test
+    fun pushUpClosesAndSmallPushSpringsBack() {
+        setup()
+        view.onMediaChanged(media()); idle(1500)
+        tapIsland(); idle(1500)
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        scene(0.25f)
+        val full = view.islandBounds.height()
+        // Nur ein kleines Stück hochschieben → bleibt offen
+        pullDown(-(slop + 30f), steps = 4, fromY = top + 200f, perStep = { idle(40) }); idle(200); scene(0.25f)
+        assertEquals(full - 30f, view.islandBounds.height(), 3f)
+        lift(); idle(1500); scene(0.25f)
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        assertEquals(full, view.islandBounds.height(), 1f)
+        // Weit hochschieben → klappt zu
+        pullDown(-260f, steps = 10, fromY = top + 300f); lift(); idle(1500)
+        assertEquals(IslandView.Shape.COMPACT, view.shape)
     }
 
     @Test
@@ -317,17 +351,36 @@ class IslandRenderTest {
         setup()
         view.onMediaChanged(media()); idle(1500)
         // Kurzer, schneller Wisch: wenig Weg, aber hohe Geschwindigkeit.
-        pullDown(60f, steps = 3, perStep = { idle(8) }); lift(60f); idle(1500)
+        pullDown(60f, steps = 3, perStep = { idle(8) }); lift(); idle(1500)
         assertEquals(IslandView.Shape.EXPANDED, view.shape)
     }
 
     @Test
-    fun swipeBesideIslandOpensShade() {
+    fun pullFromEdgeAboveIslandOpensIt() {
         setup()
         view.onMediaChanged(media()); idle(1500)
-        // Ganz am Rand des Fensters (neben der Insel) runterwischen.
-        pullDown(140f, steps = 2, x = 2f); lift(140f, x = 2f)
+        // Ganz oben am Bildschirmrand (über der Insel) und etwas seitlich aufsetzen.
+        val x = host.touchArea!!.left + 3f
+        pullDown(180f, x = x, fromY = 2f); lift(x)
+        idle(1500)
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        assertEquals(0, host.shadeOpened)
+    }
+
+    @Test
+    fun swipeDownOnChargingOpensShade() {
+        setup()
+        view.onTransient(Content.Charging(87)); idle(800)
+        pullDown(140f, steps = 3); lift()
         assertEquals(1, host.shadeOpened)
+    }
+
+    @Test
+    fun tapOutsideCollapses() {
+        setup()
+        view.onMediaChanged(media()); idle(1500)
+        tapIsland(); idle(1500)
+        view.handleOutside(); idle(1500)
         assertEquals(IslandView.Shape.COMPACT, view.shape)
     }
 
@@ -373,8 +426,10 @@ class IslandRenderTest {
         // Langsam runterziehen und loslassen
         pullDown(200f, steps = 18) { idle(FRAME_MS); frame() }
         rec(160)
-        lift(200f); rec(2000)
-        swipeUp(); rec(1300)
+        lift(); rec(2000)
+        // Langsam hochschieben → Insel schrumpft mit dem Finger und klappt zu
+        pullDown(-240f, steps = 16, fromY = top + 330f) { idle(FRAME_MS); frame() }
+        lift(); rec(1300)
         view.onNotice(notice()); rec(2400)
         swipeUp(); rec(1000)
         view.onLivesChanged(emptyList()); view.onMediaChanged(null); rec(900)

@@ -3,6 +3,11 @@
 Eine Android-App, die eine iPhone-ähnliche **Dynamische Insel** um die Frontkamera legt.
 Die Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
 
+**Neu in 1.3:**
+- **Kein Zappeln mehr:** Die Insel wird jetzt in ein festes, bildschirmbreites Fenster gezeichnet, das sich nie seitlich bewegt. Berührungen laufen über ein eigenes, unsichtbares Fenster. Vorher wurde das Fenster bei jeder Größenänderung verschoben, und beim Aufklappen war es breiter als der Bildschirm. Dadurch ist die Insel kurz zur Seite gesprungen.
+- **Ziehen wie mit dem Finger festgehalten:** Nach unten ziehen öffnet, nach oben schieben schließt. Die Insel folgt dem Finger 1:1, mit Gummiband-Effekt am Ende, einem kleinen Klick (Vibration), sobald Loslassen öffnen bzw. schließen würde, und sie übernimmt beim Loslassen den Schwung des Fingers.
+- **Ruhigere Federn:** nur noch ein leichtes Nachfedern beim Aufklappen, kein Wackeln beim Antippen.
+
 **Neu in 1.2:**
 - **Glas-Look:** Die Insel ist halbtransparent, mit leichtem Glanz und feinem Rand. Die Transparenz lässt sich von 0 % (schwarz wie beim iPhone) bis 80 % einstellen.
 - **Runterziehen zum Öffnen:** Die Insel folgt dem Finger und klappt beim Loslassen auf. Ein kurzer, schneller Wisch reicht auch.
@@ -28,7 +33,7 @@ Die Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
 
 Reihenfolge im Stapel: eingehender Anruf > laufender Anruf > Timer/Stoppuhr > Navigation > Musik (läuft) > Download > Musik (pausiert).
 
-**Gesten:** Antippen oder **nach unten ziehen** klappt die Insel auf · nach oben wischen klappt sie zu · **neben** der Insel nach unten wischen öffnet die Benachrichtigungsleiste · außerhalb tippen schließt.
+**Gesten:** Antippen oder **nach unten ziehen** klappt die Insel auf · **nach oben schieben** klappt sie zu (beides folgt dem Finger) · **neben** der Insel nach unten wischen öffnet die Benachrichtigungsleiste · außerhalb tippen schließt.
 
 Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Daten verschickt. Auf dem Sperrbildschirm zeigt sie nur „Neue Benachrichtigung“ statt des Inhalts.
 
@@ -63,9 +68,9 @@ Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Date
 
 | Datei | Aufgabe |
 |---|---|
-| `IslandService.kt` | Bedienungshilfe-Dienst. Nur er darf ein Overlay (`TYPE_ACCESSIBILITY_OVERLAY`) **über** die Statusleiste legen. Findet das Kameraloch über `Display.getCutout()`, passt das Fenster an, blendet sich bei Querformat / offener Benachrichtigungsleiste aus, meldet Laden und Ton-Modus. |
+| `IslandService.kt` | Bedienungshilfe-Dienst. Nur er darf ein Overlay (`TYPE_ACCESSIBILITY_OVERLAY`) **über** die Statusleiste legen. Er nutzt zwei Fenster: ein bildschirmbreites, nicht berührbares Zeichen-Fenster (ändert nur seine Höhe) und ein unsichtbares Touch-Fenster genau über der Insel. Findet das Kameraloch über `Display.getCutout()`, passt das Fenster an, blendet sich bei Querformat / offener Benachrichtigungsleiste aus, meldet Laden und Ton-Modus. |
 | `NotifListener.kt` | `NotificationListenerService`: erkennt Live-Aktivitäten (Anruf, Chronometer, Fortschritt, Android-16-Live-Updates), neue Benachrichtigungen und über `MediaSessionManager` die laufende Musik (inkl. Akzentfarbe aus dem Cover). |
-| `IslandView.kt` | Zeichnet alles selbst per Canvas (Glas-Look, Stapel-Blase), morpht mit Feder-Physik (`Spring.kt`) zwischen Ruhe → Kompakt → Ausgeklappt, blendet Inhalte über, verarbeitet Gesten (Runterziehen folgt dem Finger, `VelocityTracker` für schnelle Wische). Das Overlay-Fenster ist immer nur so groß wie die Insel, damit der Rest des Bildschirms bedienbar bleibt. |
+| `IslandView.kt` | Zeichnet alles selbst per Canvas (Glas-Look, Stapel-Blase), morpht mit Feder-Physik (`Spring.kt`) zwischen Ruhe → Kompakt → Ausgeklappt, blendet Inhalte über, verarbeitet Gesten (Ziehen folgt dem Finger 1:1, `VelocityTracker` gibt den Schwung an die Federn weiter). Nur die Fläche der Insel ist berührbar, der Rest des Bildschirms bleibt bedienbar. |
 | `MainActivity.kt` | Einrichtung, Schieberegler, Schalter, Test-Knöpfe. |
 
 Keine Bibliotheken außer dem Android-SDK → APK ist ~100 KB groß.

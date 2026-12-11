@@ -12,6 +12,7 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -35,6 +36,7 @@ import android.view.ViewConfiguration
 import android.view.WindowInsets
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -46,8 +48,17 @@ import kotlin.math.sin
 @SuppressLint("ViewConstructor")
 class IslandView(context: Context, private val host: Host) : View(context), IslandHub.Listener {
 
+    /**
+     * Die Insel wird in ein bildschirmbreites, nicht berührbares Fenster gezeichnet, das sich
+     * nie seitlich bewegt (nur seine Höhe ändert sich). Berührungen kommen über ein eigenes,
+     * unsichtbares Fenster, das genau über der Insel liegt. So kann nichts mehr ruckeln, wenn
+     * sich Fenstergrößen ändern. Alle Koordinaten hier sind Bildschirm-Koordinaten.
+     */
     interface Host {
-        fun requestWindow(width: Int, height: Int, touchable: Boolean)
+        /** Höhe des Zeichen-Fensters in px. */
+        fun requestDisplayHeight(height: Int)
+        /** Berührbare Fläche in Bildschirm-Koordinaten, oder null = nicht berührbar. */
+        fun requestTouchArea(area: Rect?)
         fun openNotificationShade()
         fun onStatusBarVisibility(visible: Boolean)
     }
@@ -61,7 +72,12 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     // ---------------------------------------------------------------- Geometrie
     private var screenW = resources.displayMetrics.widthPixels
+    private var anchorX = screenW / 2f
     private var islandTop = dp(6)
+    /** Wo das Zeichen-Fenster wirklich auf dem Bildschirm liegt (normalerweise 0/0). */
+    private var winLeft = 0
+    private var winTop = 0
+    private val locTmp = IntArray(2)
     private var idleW = dp(96)
     private var idleH = dp(32)
     private var geometrySet = false
@@ -71,9 +87,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val sH = Spring(idleH * 0.6f, epsilon = 0.25f)
     private val sR = Spring(idleH * 0.3f, epsilon = 0.25f)
     private val sA = Spring(0f, stiffness = 220f, dampingRatio = 1f, epsilon = 0.003f)
-    private val sPress = Spring(1f, stiffness = 700f, dampingRatio = 0.55f, epsilon = 0.0008f)
+    private val sPress = Spring(1f, stiffness = 520f, dampingRatio = 1f, epsilon = 0.0008f)
     /** 0 = keine zweite Blase, 1 = Blase voll sichtbar (gestapelte Aktivität). */
-    private val sBub = Spring(0f, stiffness = 320f, dampingRatio = 0.68f, epsilon = 0.002f)
+    private val sBub = Spring(0f, stiffness = 260f, dampingRatio = 0.82f, epsilon = 0.002f)
     private val springs = arrayOf(sW, sH, sR, sA, sPress, sBub)
 
     // ---------------------------------------------------------------- Zustand
@@ -91,9 +107,15 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private var bubbleContent: Content? = null
     private var opacity = 1f
 
-    // Runterziehen zum Öffnen
-    private var dragging = false
+    // Ziehen: nach unten öffnen, nach oben schließen – die Insel folgt dem Finger 1:1.
+    private enum class Drag { NONE, OPEN, CLOSE }
+    private var drag = Drag.NONE
+    private val dragging get() = drag != Drag.NONE
     private var dragProgress = 0f
+    private var dragTicked = false
+    /** Nach abgebrochenem Hochschieben blendet der Inhalt mit der Höhe wieder ein. */
+    private var reopenFade = false
+    private var dragVelW = 0f
     private var dragW0 = 0f
     private var dragW1 = 0f
     private var dragH0 = 0f
@@ -184,9 +206,10 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     // ================================================================ Öffentliche API
 
-    /** Bildschirmbreite, Oberkante der Insel und Grundgröße (alles in px). */
-    fun setGeometry(screenWidth: Int, top: Float, width: Float, height: Float) {
+    /** Bildschirmbreite, Mitte der Kamera (x), Oberkante der Insel und Grundgröße (alles in px). */
+    fun setGeometry(screenWidth: Int, centerX: Float, top: Float, width: Float, height: Float) {
         screenW = screenWidth
+        anchorX = centerX
         islandTop = top
         idleW = width
         idleH = height
@@ -288,20 +311,25 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private fun refresh() {
         if (!geometrySet) return
         if (dragging) return // wird nach dem Loslassen nachgeholt
+        if (userExpanded && activities().isEmpty()) userExpanded = false
+        val (s, c) = stateFor(userExpanded, withNotice = true)
+        applyState(s, c)
+    }
+
+    /** Was die Insel zeigen soll (ohne es schon anzuwenden). */
+    private fun stateFor(expanded: Boolean, withNotice: Boolean): Pair<Shape, Content> {
         val acts = activities()
-        if (userExpanded && acts.isEmpty()) userExpanded = false
-        val n = notice
+        val n = if (withNotice) notice else null
         val t = transientContent
-        val (s, c) = when {
+        return when {
             suppressed || !screenOn -> Shape.HIDDEN to Content.Idle
             n != null -> Shape.EXPANDED to Content.Notice(n)
-            userExpanded -> Shape.EXPANDED to Content.Stack(acts.take(MAX_STACK))
+            expanded && acts.isNotEmpty() -> Shape.EXPANDED to Content.Stack(acts.take(MAX_STACK))
             t != null -> Shape.COMPACT to t
             acts.isNotEmpty() -> Shape.COMPACT to Content.Stack(acts)
             prefs.showIdle -> Shape.IDLE to Content.Idle
             else -> Shape.HIDDEN to Content.Idle
         }
-        applyState(s, c)
     }
 
     private fun sameFor(s: Shape, a: Content, b: Content): Boolean {
@@ -327,6 +355,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             }
         }
         carryAlpha = 0f
+        if (changed) reopenFade = false
         if (s != Shape.COMPACT) dragPreview = null
         val growing = s == Shape.EXPANDED || (s == Shape.COMPACT && shape != Shape.EXPANDED)
         shape = s
@@ -335,8 +364,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         val w = targetWidth(s, c)
         val h = targetHeight(s, c)
         for (sp in arrayOf(sW, sH, sR)) {
-            sp.stiffness = if (growing) 260f else 380f
-            sp.dampingRatio = if (growing) 0.72f else 0.86f
+            // Aufklappen mit ganz leichtem Nachfedern, Zuklappen ruhig.
+            sp.stiffness = if (growing) 230f else 320f
+            sp.dampingRatio = if (growing) 0.8f else 0.92f
         }
         sW.target = w
         sH.target = h
@@ -364,11 +394,11 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         refresh()
     }
 
-    private fun expandUser() {
+    private fun expandUser(haptic: Boolean = true) {
         userExpanded = true
         handler.removeCallbacks(expandTimeout)
         handler.postDelayed(expandTimeout, EXPANDED_MS)
-        performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        if (haptic) performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
         refresh()
     }
 
@@ -456,20 +486,41 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     // ================================================================ Fenster
 
+    private var reqDisplayH = 0
+    private val touchTmp = Rect()
+
+    /**
+     * Zeichen-Fenster: wächst sofort, schrumpft erst, wenn alles ruht (nur die Höhe ändert sich,
+     * oben bleibt alles stehen → kein Springen). Touch-Fenster: folgt der Zielgröße der Insel.
+     */
     private fun syncWindow(final: Boolean) {
-        if (dragging) {
-            host.requestWindow(ceil(dragW1 + 2 * dp(12)).toInt(), ceil(islandTop + dragH1 + dp(44)).toInt(), true)
-            return
+        val h = when {
+            dragging -> max(dragH1, dragH0) + RUBBER_MAX_DP * density
+            final -> sH.target
+            else -> max(sH.value, sH.target)
         }
-        val pad = if (final && shape != Shape.EXPANDED) dp(5) else dp(12)
-        val w = if (final) sW.target else max(sW.value, sW.target)
-        val h = if (final) sH.target else max(sH.value, sH.target)
-        val bub = if (final) sBub.target else max(sBub.value, sBub.target)
-        val extra = if (bub > 0.01f) 2f * (BUBBLE_GAP_DP * density + idleH) else 0f
-        val ww = ceil(w + extra + 2 * pad).toInt().coerceAtLeast(2)
-        val wh = ceil(islandTop + h + pad).toInt().coerceAtLeast(2)
-        val touchable = !suppressed && (shape == Shape.COMPACT || shape == Shape.EXPANDED)
-        host.requestWindow(ww, wh, touchable)
+        val wantH = ceil(islandTop + h + dp(18)).toInt()
+        if (wantH > reqDisplayH || (final && !dragging && wantH != reqDisplayH)) {
+            reqDisplayH = wantH
+            host.requestDisplayHeight(wantH)
+        }
+        if (!dragging) host.requestTouchArea(touchArea())
+    }
+
+    private fun touchArea(): Rect? {
+        if (suppressed || !(shape == Shape.COMPACT || shape == Shape.EXPANDED)) return null
+        val w = sW.target
+        val h = sH.target
+        val padX = dp(10)
+        var right = anchorX + w / 2f + padX
+        if (sBub.target > 0.5f) right += BUBBLE_GAP_DP * density + idleH
+        touchTmp.set(
+            floor(anchorX - w / 2f - padX).toInt().coerceAtLeast(0),
+            0,
+            ceil(right).toInt().coerceAtMost(screenW),
+            ceil(islandTop + h + dp(12)).toInt(),
+        )
+        return Rect(touchTmp)
     }
 
     // ================================================================ Frame-Schleife
@@ -497,6 +548,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         } else {
             framesRunning = false
             old = null
+            reopenFade = false
             syncWindow(final = true)
             scheduleTick()
         }
@@ -551,10 +603,37 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     private fun ease(t: Float) = 1f - (1f - t) * (1f - t)
 
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        measureWindowOrigin()
+    }
+
+    private fun measureWindowOrigin() {
+        if (!isAttachedToWindow) return
+        getLocationOnScreen(locTmp)
+        if (locTmp[0] != winLeft || locTmp[1] != winTop) {
+            winLeft = locTmp[0]; winTop = locTmp[1]
+            invalidate()
+        }
+    }
+
+    /** Tatsächliche Lage des Zeichen-Fensters (für die Messwerte in der App). */
+    val windowOrigin get() = winLeft to winTop
+
+    /** Aktuelle Inselfläche in Bildschirm-Koordinaten (für Tests). */
+    val islandBounds get() = RectF(islandRect)
+
     override fun onDraw(canvas: Canvas) {
+        canvas.save()
+        canvas.translate(-winLeft.toFloat(), -winTop.toFloat())
+        drawIsland(canvas)
+        canvas.restore()
+    }
+
+    private fun drawIsland(canvas: Canvas) {
         val alpha = sA.value.coerceIn(0f, 1f)
         if (alpha <= 0.004f) return
-        val cx = width / 2f
+        val cx = anchorX
         val press = sPress.value
         val w = sW.value * press
         val h = sH.value * (1f - (1f - press) * 0.5f)
@@ -582,6 +661,11 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         } ?: 0f
         var newAlpha = currentContentAlpha(now)
         if (shape == Shape.COMPACT) newAlpha *= compactFade()
+        if (drag == Drag.CLOSE || reopenFade) {
+            // Beim Hochschieben verschwindet der Inhalt mit der schrumpfenden Insel.
+            val f = dragQ(sH.value)
+            newAlpha *= f * f * f
+        }
         if (oldAlpha <= 0f && newAlpha <= 0f && dragPreview == null) return
 
         canvas.save()
@@ -599,14 +683,19 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     }
 
     private fun previewFade(): Float {
-        val span = max(1f, dragH1 - idleH)
-        val f = (((sH.value - idleH) / span - 0.3f) / 0.55f).coerceIn(0f, 1f)
+        val f = ((dragQ(sH.value) - 0.22f) / 0.55f).coerceIn(0f, 1f)
         return f * f
+    }
+
+    /** 0 = klein (kompakt), 1 = ganz aufgeklappt – gemessen an der Höhe. */
+    private fun dragQ(h: Float): Float {
+        val span = dragH1 - dragH0
+        return if (span <= 1f) 1f else ((h - dragH0) / span).coerceIn(0f, 1f)
     }
 
     private fun layer(canvas: Canvas, c: Content, s: Shape, a: Float, record: Boolean) {
         if (s == Shape.HIDDEN || s == Shape.IDLE) return
-        val cx = width / 2f
+        val cx = anchorX
         val w = targetWidth(s, c)
         val h = targetHeight(s, c)
         cr.set(cx - w / 2f, islandTop, cx + w / 2f, islandTop + h)
@@ -1193,62 +1282,137 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     }
 
     private fun canPullOpen() = shape == Shape.COMPACT && content is Content.Stack
+    private fun canPushClose() = shape == Shape.EXPANDED
 
     private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
-    private fun beginDrag() {
-        dragging = true
+    /** Gummiband wie bei iOS: je weiter man zieht, desto zäher. */
+    private fun rubber(x: Float): Float {
+        val d = RUBBER_MAX_DP * density
+        return (1f - 1f / (x * 0.55f / d + 1f)) * d
+    }
+
+    private fun beginDrag(mode: Drag) {
+        drag = mode
+        dragTicked = false
         handler.removeCallbacks(longPress)
         release()
-        val stack = Content.Stack(activities().take(MAX_STACK))
-        dragW0 = targetWidth(Shape.COMPACT, content)
-        dragH0 = idleH
-        dragW1 = targetWidth(Shape.EXPANDED, stack)
-        dragH1 = targetHeight(Shape.EXPANDED, stack)
-        for (sp in arrayOf(sW, sH, sR)) {
-            sp.stiffness = 1100f; sp.dampingRatio = 1f
+        if (mode == Drag.OPEN) {
+            val stack = Content.Stack(activities().take(MAX_STACK))
+            dragW0 = targetWidth(Shape.COMPACT, content)
+            dragH0 = idleH
+            dragW1 = targetWidth(Shape.EXPANDED, stack)
+            dragH1 = targetHeight(Shape.EXPANDED, stack)
+            dragPreview = stack
+            previewAlpha = 0f
+            sBub.target = 0f
+        } else {
+            val (s0, c0) = stateFor(expanded = false, withNotice = false)
+            dragW0 = targetWidth(if (s0 == Shape.HIDDEN) Shape.IDLE else s0, c0)
+            dragH0 = idleH
+            dragW1 = sW.target
+            dragH1 = sH.target
+            handler.removeCallbacks(expandTimeout)
+            handler.removeCallbacks(noticeTimeout)
         }
-        sBub.target = 0f
-        dragPreview = stack
-        previewAlpha = 0f
+        startFrames()
         syncWindow(final = false)
     }
 
+    /** dy = Fingerweg seit dem Aufsetzen (positiv = nach unten). */
     private fun updateDrag(dy: Float) {
-        val raw = (dy - touchSlop) / dp(110)
-        val p = if (raw <= 1f) raw.coerceAtLeast(0f) else (1f + (raw - 1f) * 0.25f).coerceAtMost(1.5f)
-        dragProgress = p
-        val q = min(p, 1f)
-        sW.target = lerp(dragW0, dragW1, q)
-        sH.target = if (p <= 1f) lerp(dragH0, dragH1, q) else dragH1 + (p - 1f) * dp(60)
-        sR.target = lerp(idleH / 2f, min(dp(34), dragH1 / 2f), q)
+        val span = dragH1 - dragH0
+        val h = if (drag == Drag.OPEN) {
+            val d = (dy - touchSlop).coerceAtLeast(0f)
+            if (d <= span) dragH0 + d else dragH1 + rubber(d - span)
+        } else {
+            val d = (-dy - touchSlop)
+            if (d >= 0f) (dragH1 - d).coerceAtLeast(dragH0) else dragH1 + rubber(-d)
+        }
+        val q = dragQ(h)
+        dragProgress = q
+        // Breite wächst zuerst (wie beim iPhone), Höhe folgt dem Finger.
+        val wq = 1f - (1f - q) * (1f - q)
+        val over = (h - dragH1).coerceAtLeast(0f)
+        val w = lerp(dragW0, dragW1, wq) - over * 0.15f
+        dragVelW = if (span > 1f) (dragW1 - dragW0) * 2f * (1f - q) / span else 0f
+        sW.snap(w)
+        sH.snap(h)
+        sR.snap(min(lerp(idleH / 2f, min(dp(34), dragH1 / 2f), q), h / 2f))
+        // Kleiner Klick, sobald Loslassen die Insel öffnen bzw. schließen würde.
+        val armed = if (drag == Drag.OPEN) q > OPEN_AT else q < CLOSE_AT
+        if (armed != dragTicked) {
+            dragTicked = armed
+            if (armed) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
         startFrames()
+        invalidate()
     }
 
     private fun endDrag(vy: Float, cancelled: Boolean) {
-        dragging = false
-        val open = !cancelled && (dragProgress > 0.4f || vy > dp(800))
+        val mode = drag
+        drag = Drag.NONE
+        val q = dragProgress
         dragProgress = 0f
-        if (open) {
-            carryAlpha = previewAlpha
-            expandUser()
+        // Fingergeschwindigkeit an die Feder übergeben → nahtloser Übergang.
+        val vh = vy.coerceIn(-dp(4000), dp(4000))
+        if (mode == Drag.OPEN) {
+            val open = !cancelled && ((q > OPEN_AT && vy > -dp(250)) || vy > dp(450))
+            if (open) {
+                carryAlpha = previewAlpha
+                expandUser(haptic = !dragTicked)
+            } else {
+                refresh()
+            }
         } else {
-            refresh()
+            val close = !cancelled && ((q < CLOSE_AT && vy < dp(250)) || vy < -dp(450))
+            if (close) {
+                collapse()
+            } else {
+                if (userExpanded) bumpExpandTimeout()
+                if (notice != null) handler.postDelayed(noticeTimeout, NOTICE_MS)
+                applyStateAgain()
+            }
         }
+        sH.velocity = vh
+        sW.velocity = vh * dragVelW
+        startFrames()
+    }
+
+    /** Nach abgebrochenem Hochschieben wieder ganz aufklappen (ohne Inhalt neu einzublenden). */
+    private fun applyStateAgain() {
+        for (sp in arrayOf(sW, sH, sR)) {
+            sp.stiffness = 230f; sp.dampingRatio = 0.8f
+        }
+        sW.target = targetWidth(shape, content)
+        sH.target = targetHeight(shape, content)
+        sR.target = min(dp(34), sH.target / 2f)
+        reopenFade = true
+        syncWindow(final = false)
+        startFrames()
+        scheduleTick()
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(e: MotionEvent): Boolean {
+    override fun onTouchEvent(e: MotionEvent): Boolean = handleTouch(e)
+
+    /** Berührung außerhalb der Insel (vom Touch-Fenster gemeldet). */
+    fun handleOutside() {
+        if (shape == Shape.EXPANDED && !dragging) collapse()
+    }
+
+    /** Berührungen in Bildschirm-Koordinaten (kommen vom unsichtbaren Touch-Fenster). */
+    fun handleTouch(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_OUTSIDE -> {
-                if (shape == Shape.EXPANDED) collapse()
+                handleOutside()
                 return false
             }
             MotionEvent.ACTION_DOWN -> {
                 velocity?.recycle()
                 velocity = VelocityTracker.obtain().also { it.addMovement(e) }
                 downX = e.x; downY = e.y; consumed = false
-                downOutside = !islandRect.contains(e.x, e.y) && !bubbleRect.contains(e.x, e.y)
+                downOutside = shape == Shape.EXPANDED && !onExpandedIsland(e.x, e.y)
                 if (downOutside) {
                     if (shape == Shape.EXPANDED) {
                         consumed = true
@@ -1257,7 +1421,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     return true
                 }
                 if (shape == Shape.COMPACT) {
-                    sPress.target = 0.96f; startFrames()
+                    sPress.target = 0.975f; startFrames()
                 }
                 handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
             }
@@ -1270,8 +1434,13 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     consumed -> {}
                     dragging -> updateDrag(dy)
                     // Runterziehen auf der Insel öffnet sie (folgt dem Finger).
-                    !downOutside && canPullOpen() && dy > touchSlop -> {
-                        beginDrag()
+                    !downOutside && canPullOpen() && dy > touchSlop && dy > abs(dx) -> {
+                        beginDrag(Drag.OPEN)
+                        updateDrag(dy)
+                    }
+                    // Hochschieben schließt die aufgeklappte Insel (folgt dem Finger).
+                    !downOutside && canPushClose() && -dy > touchSlop && -dy > abs(dx) -> {
+                        beginDrag(Drag.CLOSE)
                         updateDrag(dy)
                     }
                     // Neben der Insel (oder bei Lade-/Ton-Anzeige) runterwischen: Benachrichtigungsleiste.
@@ -1279,10 +1448,6 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                         consumed = true
                         release()
                         host.openNotificationShade()
-                    }
-                    dy < -dp(20) && shape == Shape.EXPANDED -> {
-                        consumed = true
-                        collapse()
                     }
                 }
             }
@@ -1310,6 +1475,16 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             }
         }
         return true
+    }
+
+    /**
+     * Kompakt gehört die ganze (kleine) Touch-Fläche zur Insel – auch der Streifen über ihr am
+     * Bildschirmrand. Ausgeklappt zählt die Zielgröße, nicht die gerade noch wachsende Form.
+     */
+    private fun onExpandedIsland(x: Float, y: Float): Boolean {
+        val w = max(sW.target, sW.value) / 2f + dp(2)
+        val bottom = islandTop + max(sH.target, sH.value) + dp(2)
+        return x >= anchorX - w && x <= anchorX + w && y <= bottom
     }
 
     private fun release() {
@@ -1428,6 +1603,11 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
         private const val NOTICE_MS = 5000L
         private const val MAX_STACK = 3
+        private const val RUBBER_MAX_DP = 70f
+        /** Ab diesem Anteil öffnet Loslassen die Insel. */
+        private const val OPEN_AT = 0.3f
+        /** Unter diesem Anteil schließt Loslassen die Insel. */
+        private const val CLOSE_AT = 0.8f
         private const val ROW_DP = 62f
         private const val BUBBLE_GAP_DP = 7f
         private const val TRANSIENT_MS = 2800L

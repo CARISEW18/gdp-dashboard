@@ -20,6 +20,8 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
@@ -34,7 +36,11 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
 
     private var wm: WindowManager? = null
     private var island: IslandView? = null
+    private var touch: TouchCatcher? = null
+    /** Zeichen-Fenster: bildschirmbreit, nie berührbar, bewegt sich nie seitlich. */
     private val lp = WindowManager.LayoutParams()
+    /** Unsichtbares Touch-Fenster genau über der Insel. */
+    private val lpTouch = WindowManager.LayoutParams()
     private lateinit var prefs: Prefs
     private val handler = Handler(Looper.getMainLooper())
 
@@ -86,28 +92,49 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
             flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             gravity = Gravity.TOP or Gravity.START
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             fitInsetsTypes = 0
-            width = 2
+            width = resources.displayMetrics.widthPixels
             height = 2
             x = 0
             y = 0
             windowAnimations = 0
             title = "Dynamische Insel"
         }
+        lpTouch.apply {
+            type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            format = PixelFormat.TRANSLUCENT
+            flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            gravity = Gravity.TOP or Gravity.START
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0
+            width = 1
+            height = 1
+            x = 0
+            y = 0
+            windowAnimations = 0
+            title = "Dynamische Insel (Touch)"
+        }
+        val catcher = TouchCatcher(this)
 
         try {
             windowManager.addView(view, lp)
+            windowManager.addView(catcher, lpTouch)
         } catch (e: Exception) {
             Log.e(TAG, "Overlay konnte nicht angelegt werden", e)
+            runCatching { windowManager.removeView(view) }
             island = null
             return
         }
+        touch = catcher
         updateGeometry()
         IslandHub.listener = view
         IslandHub.islandRunning = true
@@ -143,6 +170,8 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
         runCatching { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) }
         runCatching { prefs.sp.unregisterOnSharedPreferenceChangeListener(this) }
         runCatching { wm?.removeView(v) }
+        touch?.let { t -> runCatching { wm?.removeView(t) } }
+        touch = null
     }
 
     override fun onInterrupt() {}
@@ -231,7 +260,11 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
         lastCam = cam
         lastRatio = ratio
         screenW = sw
-        v.setGeometry(sw, top, idleW, idleH)
+        if (lp.width != sw && v.parent != null) {
+            lp.width = sw
+            runCatching { wm?.updateViewLayout(v, lp) }
+        }
+        v.setGeometry(sw, anchorX.toFloat(), top, idleW, idleH)
         updateSuppression()
         publishDiagnostics()
     }
@@ -241,26 +274,28 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
     private var lastCam: CameraLocator.Result? = null
     private var lastRatio = 1f
     private var screenW = 0
-    private var xFix = 0
-    private var measuredLeft = Int.MIN_VALUE
+    /** Korrektur, falls das System das (unsichtbare) Touch-Fenster verschoben platziert. */
+    private var touchFixX = 0
+    private var touchFixY = 0
+    private var touchArea: Rect? = null
     private val locTmp = IntArray(2)
-    private val verifyRunnable = Runnable { verifyPosition() }
+    private val verifyRunnable = Runnable { verifyTouchPosition() }
 
-    /** Prüft, ob das Fenster wirklich dort liegt, wo es hin soll, und korrigiert Abweichungen. */
-    private fun verifyPosition() {
-        val v = island ?: return
-        if (!v.isAttachedToWindow || v.width != lp.width) {
+    /** Prüft, ob das Touch-Fenster dort liegt, wo es hin soll (es ist unsichtbar, darf also springen). */
+    private fun verifyTouchPosition() {
+        val t = touch ?: return
+        val area = touchArea ?: return
+        if (!t.isAttachedToWindow || t.width != lpTouch.width) {
             handler.postDelayed(verifyRunnable, 250)
             return
         }
-        v.getLocationOnScreen(locTmp)
-        measuredLeft = locTmp[0]
-        val intendedLeft = anchorX - lp.width / 2
-        val err = locTmp[0] - intendedLeft
-        if (kotlin.math.abs(err) > 1 && kotlin.math.abs(xFix + err) < screenW / 4) {
-            xFix += err
-            applyLayout()
-        }
+        t.getLocationOnScreen(locTmp)
+        val ex = locTmp[0] - area.left
+        val ey = locTmp[1] - area.top
+        var changed = false
+        if (kotlin.math.abs(ex) > 1 && kotlin.math.abs(touchFixX + ex) < screenW / 4) { touchFixX += ex; changed = true }
+        if (kotlin.math.abs(ey) > 1 && kotlin.math.abs(touchFixY + ey) < screenH / 8) { touchFixY += ey; changed = true }
+        if (changed) applyTouchLayout()
         publishDiagnostics()
     }
 
@@ -272,8 +307,10 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
             cam.scaled -> "gemeldet bei x=${cam.rawCx.roundToInt()} → Auflösung ×%.2f umgerechnet".format(lastRatio)
             else -> "gemeldet bei x=${cam.rawCx.roundToInt()}, y=${cam.rawCy.roundToInt()}"
         }
-        val win = if (measuredLeft == Int.MIN_VALUE) "" else
-            " · Fenster gemessen x=$measuredLeft (soll ${anchorX - lp.width / 2}${if (xFix != 0) ", korrigiert um $xFix" else ""})"
+        val origin = island?.windowOrigin
+        val win = if (origin == null) "" else
+            " · Zeichenfenster bei x=${origin.first}, y=${origin.second}" +
+                if (touchFixX != 0 || touchFixY != 0) " · Touch korrigiert um $touchFixX/$touchFixY" else ""
         IslandHub.diagnostics = "Bildschirm ${screenW}×$screenH px, Dichte %.2f · Kamera-Mitte x=${cam.cx.roundToInt()}, y=${cam.cy.roundToInt()} ($src)$win"
             .format(d)
     }
@@ -298,32 +335,71 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
 
     // ================================================================ IslandView.Host
 
-    override fun requestWindow(width: Int, height: Int, touchable: Boolean) {
+    override fun requestDisplayHeight(height: Int) {
         val v = island ?: return
-        val w = width + (width and 1)
-        val x = anchorX - w / 2
-        if (v.parent == null) return
-        var flags = lp.flags
-        flags = if (touchable) flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-        else flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        if (lp.width == w && lp.height == height && lp.x == x - xFix && lp.flags == flags) return
-        lp.width = w
+        if (v.parent == null || lp.height == height) return
         lp.height = height
-        lp.flags = flags
-        applyLayout()
-    }
-
-    private fun applyLayout() {
-        val v = island ?: return
-        lp.x = anchorX - lp.width / 2 - xFix
-        lp.y = 0
         try {
             wm?.updateViewLayout(v, lp)
         } catch (e: Exception) {
             Log.w(TAG, "updateViewLayout", e)
         }
+        handler.post { publishDiagnostics() }
+    }
+
+    override fun requestTouchArea(area: Rect?) {
+        val t = touch ?: return
+        if (t.parent == null) return
+        if (area == null) {
+            touchArea = null
+            if (lpTouch.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0) {
+                lpTouch.flags = lpTouch.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                runCatching { wm?.updateViewLayout(t, lpTouch) }
+            }
+            return
+        }
+        if (area == touchArea && lpTouch.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0) return
+        touchArea = Rect(area)
+        lpTouch.flags = lpTouch.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        applyTouchLayout()
+    }
+
+    private fun applyTouchLayout() {
+        val t = touch ?: return
+        val area = touchArea ?: return
+        lpTouch.x = area.left - touchFixX
+        lpTouch.y = area.top - touchFixY
+        lpTouch.width = area.width().coerceAtLeast(1)
+        lpTouch.height = area.height().coerceAtLeast(1)
+        try {
+            wm?.updateViewLayout(t, lpTouch)
+        } catch (e: Exception) {
+            Log.w(TAG, "updateViewLayout (Touch)", e)
+        }
         handler.removeCallbacks(verifyRunnable)
-        handler.postDelayed(verifyRunnable, 400)
+        handler.postDelayed(verifyRunnable, 300)
+    }
+
+    /** Unsichtbar; reicht Berührungen in Bildschirm-Koordinaten an die Insel weiter. */
+    private inner class TouchCatcher(context: Context) : View(context) {
+        init {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            setWillNotDraw(true)
+        }
+
+        @android.annotation.SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            val v = island ?: return false
+            if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                v.handleOutside()
+                return false
+            }
+            val ev = MotionEvent.obtain(e)
+            ev.setLocation(e.rawX, e.rawY)
+            v.handleTouch(ev)
+            ev.recycle()
+            return true
+        }
     }
 
     override fun openNotificationShade() {
