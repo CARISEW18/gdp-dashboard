@@ -1,0 +1,63 @@
+# Dynamische Insel für das Galaxy S26 Ultra
+
+Eine Android-App, die eine iPhone-ähnliche **Dynamische Insel** um die Frontkamera legt.
+Die schwarze Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
+
+| Was | Kompakt (klein) | Ausgeklappt (antippen) |
+|---|---|---|
+| 🎵 Musik (Spotify, YouTube Music, …) | Cover + animierter Equalizer in Cover-Farbe | Titel, Interpret, Fortschritt (antippen zum Spulen), ⏮ ⏯ ⏭ |
+| 💬 Neue Benachrichtigung | – | klappt 5 s auf: Bild, Absender, Text. Antippen öffnet die App |
+| 📞 Anruf | eingehend: pulsierender grüner Hörer + Name; laufend: Anrufdauer | Kontaktbild, Name, Annehmen/Ablehnen bzw. Aktionen |
+| ⏱ Timer / Stoppuhr / Aufnahme | Symbol + laufende Zeit | große Zeit + Knöpfe der Benachrichtigung (z. B. Pause) |
+| 🧭 Navigation / Live-Updates (Android 16) | App-Symbol + Kurztext | Titel + Text |
+| ⬇️ Downloads | Fortschrittsring | Fortschrittsbalken + Prozent |
+| 🔋 Laden | Akku mit Blitz + Prozent (ca. 3 s) | – |
+| 🔕 Ton-Modus | Lautlos / Vibrieren / Ton an (ca. 3 s) | – |
+
+**Gesten:** Antippen klappt die Insel auf · nach oben wischen klappt sie zu · nach unten wischen öffnet die Benachrichtigungsleiste · außerhalb tippen schließt.
+
+Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Daten verschickt. Auf dem Sperrbildschirm zeigt sie nur „Neue Benachrichtigung“ statt des Inhalts.
+
+---
+
+## Installation (ca. 3 Minuten)
+
+1. **APK aufs Handy laden:** `release/DynamischeInsel.apk` herunterladen (direkt am Handy).
+2. **Öffnen → Installieren.** Fragt das Handy nach „Unbekannte Apps installieren“, für den Browser/„Eigene Dateien“ erlauben.
+   *Wird die Installation blockiert?* Dann ist vermutlich der **Auto Blocker** an: Einstellungen → Sicherheit und Datenschutz → Auto Blocker → kurz ausschalten (danach wieder einschalten).
+3. **App „Dynamische Insel“ öffnen** und die zwei Schritte oben abarbeiten:
+   - **1 · Benachrichtigungszugriff → Erlauben** (für Musik, Anrufe, Timer, Nachrichten)
+   - **2 · Bedienungshilfe → Öffnen** → *Installierte Apps* → *Dynamische Insel* → einschalten.
+4. **Schalter ausgegraut / „Eingeschränkte Einstellung“?** Android schützt diese Rechte bei Apps, die nicht aus dem Play Store kommen:
+   Einstellungen → Apps → Dynamische Insel → oben rechts **⋮** → **„Eingeschränkte Einstellungen zulassen“** → dann Schritt 1 und 2 nochmal.
+5. Fertig: Die Insel erscheint um die Kamera. Unter **Ausprobieren** gibt es Test-Knöpfe (Nachricht, Timer, Laden).
+
+### Tipps
+- **Position/Größe** passt du mit den Schiebereglern an, bis die Pille genau um dein Kameraloch sitzt.
+- **Doppelte Pop-ups:** Android zeigt neue Nachrichten zusätzlich als eigenes Pop-up. Wer nur die Insel möchte, kann Pop-ups pro App abschalten
+  (Einstellungen → Benachrichtigungen → App-Benachrichtigungen → App → „Als Pop-up anzeigen“ aus) oder in der Insel-App „Neue Benachrichtigungen“ ausschalten.
+- **Insel verschwindet nie / ist nie zu sehen?** Testweise „Bei offener Benachrichtigungsleiste“ und „Im Vollbild“ unter *Ausblenden* ausschalten.
+- **Akku:** Die Insel zeichnet nur, wenn sich etwas bewegt. Bei ausgeschaltetem Bildschirm ist sie inaktiv.
+
+---
+
+## Wie es funktioniert (technisch)
+
+| Datei | Aufgabe |
+|---|---|
+| `IslandService.kt` | Bedienungshilfe-Dienst. Nur er darf ein Overlay (`TYPE_ACCESSIBILITY_OVERLAY`) **über** die Statusleiste legen. Findet das Kameraloch über `Display.getCutout()`, passt das Fenster an, blendet sich bei Querformat / offener Benachrichtigungsleiste aus, meldet Laden und Ton-Modus. |
+| `NotifListener.kt` | `NotificationListenerService`: erkennt Live-Aktivitäten (Anruf, Chronometer, Fortschritt, Android-16-Live-Updates), neue Benachrichtigungen und über `MediaSessionManager` die laufende Musik (inkl. Akzentfarbe aus dem Cover). |
+| `IslandView.kt` | Zeichnet alles selbst per Canvas, morpht mit Feder-Physik (`Spring.kt`) zwischen Ruhe → Kompakt → Ausgeklappt, blendet Inhalte über, verarbeitet Gesten. Das Overlay-Fenster ist immer nur so groß wie die Insel, damit der Rest des Bildschirms bedienbar bleibt. |
+| `MainActivity.kt` | Einrichtung, Schieberegler, Schalter, Test-Knöpfe. |
+
+Keine Bibliotheken außer dem Android-SDK → APK ist ~100 KB groß.
+
+### Selbst bauen
+
+```bash
+./gradlew assembleRelease          # → app/build/outputs/apk/release/app-release.apk
+./gradlew testDebugUnitTest        # rendert alle Zustände nach screenshots/ (Robolectric)
+```
+
+Oder den Ordner in **Android Studio** öffnen und auf ▶ drücken (Handy per USB mit aktiviertem USB-Debugging).
+Hinweis: Das APK ist mit einem Debug-Schlüssel signiert. Wird es auf einem anderen Rechner neu gebaut, muss die alte Version vor dem Update deinstalliert werden.

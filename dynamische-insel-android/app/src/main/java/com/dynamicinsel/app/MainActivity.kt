@@ -1,0 +1,264 @@
+package com.dynamicinsel.app
+
+import android.app.Activity
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+
+class MainActivity : Activity() {
+
+    private lateinit var prefs: Prefs
+    private val handler = Handler(Looper.getMainLooper())
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        prefs = Prefs(this)
+
+        findViewById<Button>(R.id.btnListener).setOnClickListener { openListenerSettings() }
+        findViewById<Button>(R.id.btnA11y).setOnClickListener { openAccessibilitySettings() }
+        findViewById<Button>(R.id.btnAppInfo).setOnClickListener {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+
+        val look = findViewById<LinearLayout>(R.id.cardLook)
+        addSlider(look, "Breite", Prefs.WIDTH, 96, 50, 200, "dp")
+        addSlider(look, "Höhe", Prefs.HEIGHT, 32, 20, 50, "dp")
+        addSlider(look, "Nach oben / unten", Prefs.OFFSET_Y, 0, -20, 40, "dp")
+        addSlider(look, "Nach links / rechts", Prefs.OFFSET_X, 0, -60, 60, "dp")
+        addSwitch(look, "Insel immer zeigen", "Auch ohne Aktivität als kleine Pille um die Kamera", Prefs.SHOW_IDLE, true)
+
+        val show = findViewById<LinearLayout>(R.id.cardShow)
+        addSwitch(show, "Neue Benachrichtigungen", "Kurz ausgeklappt mit Absender und Text", Prefs.SHOW_NOTIFICATIONS, true)
+        addSwitch(show, "Musik & Medien", "Cover, Equalizer und Steuerung", Prefs.SHOW_MEDIA, true)
+        addSwitch(show, "Anrufe, Timer & Live-Aktivitäten", "Anrufdauer, Countdown, Navigation, Downloads", Prefs.SHOW_LIVE, true)
+        addSwitch(show, "Laden", "Akkustand beim Anstecken", Prefs.SHOW_CHARGING, true)
+        addSwitch(show, "Ton-Modus", "Lautlos / Vibrieren / Ton an", Prefs.SHOW_RINGER, true)
+
+        val hide = findViewById<LinearLayout>(R.id.cardHide)
+        addSwitch(hide, "Im Querformat", "z. B. bei Videos und Spielen", Prefs.HIDE_LANDSCAPE, true)
+        addSwitch(hide, "Bei offener Benachrichtigungsleiste", "Damit Uhr und Schnelleinstellungen frei bleiben", Prefs.HIDE_SHADE, true)
+        addSwitch(hide, "Im Vollbild (experimentell)", "Wenn die Statusleiste ausgeblendet ist", Prefs.HIDE_FULLSCREEN, false)
+
+        findViewById<Button>(R.id.testNotice).setOnClickListener { testNotice() }
+        findViewById<Button>(R.id.testTimer).setOnClickListener { testTimer() }
+        findViewById<Button>(R.id.testCharge).setOnClickListener { testCharging() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateStatus()
+        // Status kurz nach dem Zurückkehren erneut prüfen (Dienste verbinden sich asynchron).
+        handler.postDelayed({ updateStatus() }, 800)
+    }
+
+    // ---------------------------------------------------------------- Status
+
+    private fun listenerGranted(): Boolean =
+        getSystemService(NotificationManager::class.java)
+            .isNotificationListenerAccessGranted(ComponentName(this, NotifListener::class.java))
+
+    private fun a11yEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        val me = ComponentName(this, IslandService::class.java)
+        return enabled.split(':').any { ComponentName.unflattenFromString(it) == me }
+    }
+
+    private fun updateStatus() {
+        val ok = getColor(R.color.ok)
+        val bad = getColor(R.color.bad)
+        val l = listenerGranted()
+        val a = a11yEnabled()
+        findViewById<TextView>(R.id.statusListener).apply {
+            text = if (l) "✓ Erlaubt" else "Für Musik, Anrufe und Nachrichten"
+            setTextColor(if (l) ok else getColor(R.color.text_secondary))
+        }
+        findViewById<TextView>(R.id.statusA11y).apply {
+            text = when {
+                a && IslandHub.islandRunning -> "✓ Aktiv – die Insel läuft"
+                a -> "✓ Eingeschaltet"
+                else -> "Nötig, um über der Statusleiste zu zeichnen"
+            }
+            setTextColor(if (a) ok else bad)
+        }
+        findViewById<Button>(R.id.btnListener).visibility = if (l) View.GONE else View.VISIBLE
+        findViewById<Button>(R.id.btnA11y).visibility = if (a) View.GONE else View.VISIBLE
+        val allOk = l && a
+        findViewById<View>(R.id.restrictedHint).visibility = if (allOk) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.btnAppInfo).visibility = if (allOk) View.GONE else View.VISIBLE
+    }
+
+    private fun openListenerSettings() {
+        val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+            .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, NotifListener::class.java).flattenToString())
+        try {
+            startActivity(detail)
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+    }
+
+    private fun openAccessibilitySettings() {
+        Toast.makeText(this, "„Installierte Apps“ → Dynamische Insel → Einschalten", Toast.LENGTH_LONG).show()
+        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+
+    // ---------------------------------------------------------------- Bausteine
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun addSlider(parent: LinearLayout, label: String, key: String, def: Int, min: Int, max: Int, unit: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val title = TextView(this).apply {
+            text = label
+            textSize = 16f
+            setTextColor(currentPrimary())
+        }
+        val value = TextView(this).apply {
+            textSize = 14f
+            setTextColor(getColor(R.color.text_secondary))
+            gravity = Gravity.END
+        }
+        head.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(value)
+        val seek = SeekBar(this).apply {
+            this.max = max - min
+            progress = prefs.sp.getInt(key, def) - min
+        }
+        fun show(p: Int) {
+            val v = p + min
+            value.text = if (v > 0 && min < 0) "+$v $unit" else "$v $unit"
+        }
+        show(seek.progress)
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
+                show(p)
+                if (fromUser) prefs.put(key, p + min)
+            }
+            override fun onStartTrackingTouch(s: SeekBar) {}
+            override fun onStopTrackingTouch(s: SeekBar) {}
+        })
+        box.addView(head)
+        box.addView(seek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)))
+        parent.addView(box)
+    }
+
+    private fun currentPrimary(): Int {
+        val a = obtainStyledAttributes(intArrayOf(android.R.attr.textColorPrimary))
+        val c = a.getColor(0, Color.BLACK)
+        a.recycle()
+        return c
+    }
+
+    private fun addSwitch(parent: LinearLayout, label: String, hint: String, key: String, def: Boolean) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(64)
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(this).apply {
+            text = label
+            textSize = 16f
+            setTextColor(currentPrimary())
+        })
+        texts.addView(TextView(this).apply {
+            text = hint
+            textSize = 13f
+            setTextColor(getColor(R.color.text_secondary))
+        })
+        val sw = Switch(this).apply {
+            isChecked = prefs.sp.getBoolean(key, def)
+            setOnCheckedChangeListener { _, checked -> prefs.put(key, checked) }
+        }
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(sw)
+        row.setOnClickListener { sw.toggle() }
+        parent.addView(row)
+    }
+
+    // ---------------------------------------------------------------- Tests
+
+    private fun requireIsland(): Boolean {
+        if (IslandHub.islandRunning) return true
+        Toast.makeText(this, "Bitte zuerst die Bedienungshilfe einschalten (Schritt 2).", Toast.LENGTH_LONG).show()
+        return false
+    }
+
+    private fun testNotice() {
+        if (!requireIsland()) return
+        IslandHub.postNotice(
+            NoticeInfo(
+                key = "test:notice:${System.currentTimeMillis()}",
+                pkg = packageName,
+                appLabel = "Dynamische Insel",
+                icon = getDrawable(R.mipmap.ic_launcher),
+                iconIsPerson = false,
+                title = "Hallo 👋",
+                text = "So erscheinen neue Nachrichten in deiner Insel. Tippen öffnet die App, nach oben wischen schließt.",
+                contentIntent = null,
+                autoCancel = false,
+            )
+        )
+    }
+
+    private fun testTimer() {
+        if (!requireIsland()) return
+        val key = "test:timer"
+        val end = System.currentTimeMillis() + 60_000L
+        IslandHub.putLive(
+            LiveInfo(
+                key = key,
+                pkg = packageName,
+                kind = LiveKind.CHRONO,
+                appLabel = "Timer",
+                appIcon = getDrawable(R.mipmap.ic_launcher),
+                smallIcon = getDrawable(R.drawable.ic_timer),
+                bigIcon = null,
+                title = "Test-Timer",
+                text = "1 Minute",
+                shortText = null,
+                color = NotifListener.ORANGE,
+                chrono = true,
+                chronoBase = end,
+                countDown = true,
+                progress = 0,
+                progressMax = 0,
+                indeterminate = false,
+                actions = listOf(ActionInfo("Stopp", ActionInfo.NEUTRAL, null) { IslandHub.removeLive(key) }),
+                contentIntent = null,
+                priority = 80,
+            )
+        )
+        handler.removeCallbacksAndMessages(key)
+        handler.postAtTime({ IslandHub.removeLive(key) }, key, android.os.SystemClock.uptimeMillis() + 60_000L)
+        Toast.makeText(this, "Tippe auf die Insel, um sie aufzuklappen", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun testCharging() {
+        if (!requireIsland()) return
+        val bm = getSystemService(android.os.BatteryManager::class.java)
+        val level = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 80
+        IslandHub.postTransient(Content.Charging(level))
+    }
+}

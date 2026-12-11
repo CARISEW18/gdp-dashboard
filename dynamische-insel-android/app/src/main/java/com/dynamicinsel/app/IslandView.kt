@@ -1,0 +1,1118 @@
+package com.dynamicinsel.app
+
+import android.annotation.SuppressLint
+import android.app.ActivityOptions
+import android.app.PendingIntent
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
+import android.util.Log
+import android.view.Choreographer
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowInsets
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * Die Insel selbst: zeichnet die schwarze Pille, morpht sie mit Feder-Animationen
+ * zwischen Ruhe-, Kompakt- und ausgeklappter Ansicht und verarbeitet Berührungen.
+ */
+@SuppressLint("ViewConstructor")
+class IslandView(context: Context, private val host: Host) : View(context), IslandHub.Listener {
+
+    interface Host {
+        fun requestWindow(width: Int, height: Int, touchable: Boolean)
+        fun openNotificationShade()
+        fun onStatusBarVisibility(visible: Boolean)
+    }
+
+    enum class Shape { HIDDEN, IDLE, COMPACT, EXPANDED }
+
+    private val prefs = Prefs(context)
+    private val density = resources.displayMetrics.density
+    private fun dp(v: Float) = v * density
+    private fun dp(v: Int) = v * density
+
+    // ---------------------------------------------------------------- Geometrie
+    private var screenW = resources.displayMetrics.widthPixels
+    private var islandTop = dp(6)
+    private var idleW = dp(96)
+    private var idleH = dp(32)
+    private var geometrySet = false
+
+    // ---------------------------------------------------------------- Animation
+    private val sW = Spring(idleH * 0.6f, epsilon = 0.25f)
+    private val sH = Spring(idleH * 0.6f, epsilon = 0.25f)
+    private val sR = Spring(idleH * 0.3f, epsilon = 0.25f)
+    private val sA = Spring(0f, stiffness = 220f, dampingRatio = 1f, epsilon = 0.003f)
+    private val sPress = Spring(1f, stiffness = 700f, dampingRatio = 0.55f, epsilon = 0.0008f)
+    private val springs = arrayOf(sW, sH, sR, sA, sPress)
+
+    // ---------------------------------------------------------------- Zustand
+    var shape = Shape.HIDDEN
+        private set
+    var content: Content = Content.Idle
+        private set
+    private var media: MediaInfo? = null
+    private var lives: List<LiveInfo> = emptyList()
+    private var notice: NoticeInfo? = null
+    private var transientContent: Content? = null
+    private var userExpanded = false
+    private var suppressed = false
+    private var screenOn = true
+
+    private class Snapshot(val content: Content, val shape: Shape, val alpha: Float)
+
+    private var old: Snapshot? = null
+    private var transitionStart = 0L
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val noticeTimeout = Runnable { notice = null; refresh() }
+    private val transientTimeout = Runnable { transientContent = null; refresh() }
+    private val expandTimeout = Runnable { userExpanded = false; refresh() }
+
+    // ---------------------------------------------------------------- Zeichnen
+    private val islandRect = RectF()
+    private val cr = RectF()
+    private val tmp = RectF()
+    private val clipPath = Path()
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val shaderMatrix = Matrix()
+
+    private val semibold = Typeface.create(Typeface.DEFAULT, 600, false)
+    private val regular = Typeface.create(Typeface.DEFAULT, 400, false)
+    private val light = Typeface.create(Typeface.DEFAULT, 300, false)
+
+    private fun tp(size: Float, face: Typeface, col: Int, tnum: Boolean = false) =
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = dp(size); typeface = face; color = col
+            if (tnum) fontFeatureSettings = "tnum"
+        }
+
+    private val titlePaint = tp(15f, semibold, Color.WHITE)
+    private val bodyPaint = tp(14f, regular, GREY)
+    private val smallPaint = tp(12.5f, regular, GREY, tnum = true)
+    private val compactPaint = tp(14.5f, semibold, Color.WHITE, tnum = true)
+    private val bigPaint = tp(30f, light, Color.WHITE, tnum = true)
+    private val buttonPaint = tp(14f, semibold, Color.WHITE)
+
+    private fun glyph(id: Int): Drawable = context.getDrawable(id)!!.mutate()
+    private val icPlay = glyph(R.drawable.ic_play)
+    private val icPause = glyph(R.drawable.ic_pause)
+    private val icNext = glyph(R.drawable.ic_next)
+    private val icPrev = glyph(R.drawable.ic_prev)
+    private val icBolt = glyph(R.drawable.ic_bolt)
+    private val icPhone = glyph(R.drawable.ic_phone)
+    private val icBell = glyph(R.drawable.ic_bell)
+    private val icVibrate = glyph(R.drawable.ic_vibrate)
+    private val icTimer = glyph(R.drawable.ic_timer)
+    private val icMusic = glyph(R.drawable.ic_music)
+
+    // Trefferflächen (werden beim Zeichnen gesetzt)
+    private val hitPrev = RectF()
+    private val hitPlay = RectF()
+    private val hitNext = RectF()
+    private val hitProgress = RectF()
+    private val hitHeader = RectF()
+    private val actionHits = ArrayList<Pair<RectF, ActionInfo>>()
+
+    // Text-Layout-Cache für ausgeklappte Hinweise
+    private var bodyLayoutKey: Any? = null
+    private var bodyLayout: StaticLayout? = null
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        setOnApplyWindowInsetsListener { _, insets ->
+            host.onStatusBarVisibility(insets.isVisible(WindowInsets.Type.statusBars()))
+            insets
+        }
+    }
+
+    // ================================================================ Öffentliche API
+
+    /** Bildschirmbreite, Oberkante der Insel und Grundgröße (alles in px). */
+    fun setGeometry(screenWidth: Int, top: Float, width: Float, height: Float) {
+        screenW = screenWidth
+        islandTop = top
+        idleW = width
+        idleH = height
+        bodyLayoutKey = null
+        if (!geometrySet) {
+            geometrySet = true
+            sW.snap(idleH * 0.6f); sH.snap(idleH * 0.6f); sR.snap(idleH * 0.3f)
+        }
+        refresh()
+    }
+
+    fun setSuppressed(value: Boolean) {
+        if (suppressed == value) return
+        suppressed = value
+        if (value) {
+            userExpanded = false
+            notice = null
+        }
+        refresh()
+    }
+
+    fun onScreenOff() {
+        screenOn = false
+        notice = null
+        userExpanded = false
+        transientContent = null
+        refresh()
+    }
+
+    fun onScreenOn() {
+        screenOn = true
+        refresh()
+    }
+
+    fun onPrefsChanged() = refresh()
+
+    // ================================================================ IslandHub.Listener
+
+    override fun onMediaChanged(media: MediaInfo?) {
+        this.media = media
+        refresh()
+    }
+
+    override fun onLivesChanged(lives: List<LiveInfo>) {
+        this.lives = lives
+        refresh()
+    }
+
+    override fun onNotice(notice: NoticeInfo) {
+        if (!prefs.showNotifications || suppressed) return
+        this.notice = notice
+        userExpanded = false
+        handler.removeCallbacks(noticeTimeout)
+        handler.postDelayed(noticeTimeout, NOTICE_MS)
+        refresh()
+    }
+
+    override fun onNoticeRemoved(key: String) {
+        if (notice?.key == key) {
+            notice = null
+            refresh()
+        }
+    }
+
+    override fun onTransient(content: Content) {
+        if (content is Content.Charging && !prefs.showCharging) return
+        if (content is Content.Ringer && !prefs.showRinger) return
+        transientContent = content
+        handler.removeCallbacks(transientTimeout)
+        handler.postDelayed(transientTimeout, TRANSIENT_MS)
+        refresh()
+    }
+
+    // ================================================================ Zustandsmaschine
+
+    private fun primary(): Content? {
+        val live = if (prefs.showLive) lives.maxByOrNull { it.priority } else null
+        val m = if (prefs.showMedia) media else null
+        val mPrio = when {
+            m == null -> -1
+            m.playing -> 60
+            else -> 40
+        }
+        return when {
+            live != null && live.priority >= mPrio -> Content.Live(live)
+            m != null -> Content.Media(m)
+            else -> null
+        }
+    }
+
+    private fun refresh() {
+        if (!geometrySet) return
+        val prim = primary()
+        if (userExpanded && prim == null) userExpanded = false
+        val n = notice
+        val t = transientContent
+        val (s, c) = when {
+            suppressed || !screenOn -> Shape.HIDDEN to Content.Idle
+            n != null -> Shape.EXPANDED to Content.Notice(n)
+            userExpanded && prim != null -> Shape.EXPANDED to prim
+            t != null -> Shape.COMPACT to t
+            prim != null -> Shape.COMPACT to prim
+            prefs.showIdle -> Shape.IDLE to Content.Idle
+            else -> Shape.HIDDEN to Content.Idle
+        }
+        applyState(s, c)
+    }
+
+    private fun applyState(s: Shape, c: Content) {
+        val changed = s != shape || !c.sameSlot(content)
+        if (changed) {
+            val now = SystemClock.uptimeMillis()
+            old = Snapshot(content, shape, currentContentAlpha(now))
+            transitionStart = now
+            bodyLayoutKey = null
+        }
+        val growing = s == Shape.EXPANDED || (s == Shape.COMPACT && shape != Shape.EXPANDED)
+        shape = s
+        content = c
+
+        val w = targetWidth(s, c)
+        val h = targetHeight(s, c)
+        for (sp in arrayOf(sW, sH, sR)) {
+            sp.stiffness = if (growing) 260f else 380f
+            sp.dampingRatio = if (growing) 0.72f else 0.86f
+        }
+        sW.target = w
+        sH.target = h
+        sR.target = if (s == Shape.EXPANDED) min(dp(34), h / 2f) else h / 2f
+        sA.target = if (s == Shape.HIDDEN) 0f else 1f
+
+        syncWindow(final = false)
+        startFrames()
+        scheduleTick()
+        invalidate()
+    }
+
+    private fun collapse() {
+        handler.removeCallbacks(expandTimeout)
+        userExpanded = false
+        if (notice != null) {
+            handler.removeCallbacks(noticeTimeout)
+            notice = null
+        }
+        refresh()
+    }
+
+    private fun expandUser() {
+        userExpanded = true
+        handler.removeCallbacks(expandTimeout)
+        handler.postDelayed(expandTimeout, EXPANDED_MS)
+        performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        refresh()
+    }
+
+    private fun bumpExpandTimeout() {
+        if (!userExpanded) return
+        handler.removeCallbacks(expandTimeout)
+        handler.postDelayed(expandTimeout, EXPANDED_MS)
+    }
+
+    // ================================================================ Größen
+
+    private fun expandedWidth() = min(screenW - dp(20), dp(420))
+
+    private fun targetWidth(s: Shape, c: Content): Float = when (s) {
+        Shape.HIDDEN -> idleH * 0.6f
+        Shape.IDLE -> idleW
+        Shape.COMPACT -> min(idleW + 2f * compactSlot(c), screenW - dp(16))
+        Shape.EXPANDED -> expandedWidth()
+    }
+
+    private fun targetHeight(s: Shape, c: Content): Float = when (s) {
+        Shape.HIDDEN -> idleH * 0.6f
+        Shape.IDLE, Shape.COMPACT -> idleH
+        Shape.EXPANDED -> when (c) {
+            is Content.Media -> dp(164)
+            is Content.Notice -> noticeHeight(c.n)
+            is Content.Live -> liveHeight(c.l)
+            else -> idleH
+        }
+    }
+
+    private fun compactSlot(c: Content): Float {
+        val icon = idleH + dp(4)
+        return when (c) {
+            is Content.Media -> icon
+            is Content.Live -> {
+                val l = c.l
+                val right = when {
+                    l.kind == LiveKind.CALL_INCOMING -> min(dp(96), compactPaint.measureText(l.title) + dp(18))
+                    l.chrono -> compactPaint.measureText(chronoText(l)) + dp(20)
+                    l.kind == LiveKind.PROGRESS -> icon
+                    else -> min(dp(96), compactPaint.measureText(l.shortText ?: l.title) + dp(20))
+                }
+                max(icon, right)
+            }
+            is Content.Charging -> max(dp(25) + dp(22), compactPaint.measureText("100 %") + dp(22))
+            is Content.Ringer -> max(icon, compactPaint.measureText(ringerLabel(c.mode)) + dp(22))
+            else -> 0f
+        }
+    }
+
+    private fun noticeHeight(n: NoticeInfo): Float {
+        val layout = noticeBody(n)
+        val textBlock = dp(38) + (layout?.height ?: 0)
+        return dp(16) + max(dp(44), textBlock) + dp(16)
+    }
+
+    private fun liveHeight(l: LiveInfo): Float {
+        var h = dp(16) + dp(52) + dp(16)
+        if (l.hasProgress && l.kind != LiveKind.CALL_INCOMING) h += dp(16)
+        if (l.actions.isNotEmpty() && l.kind != LiveKind.CALL_INCOMING) h += dp(48)
+        return h
+    }
+
+    private fun noticeBody(n: NoticeInfo): StaticLayout? {
+        if (bodyLayoutKey === n) return bodyLayout
+        bodyLayoutKey = n
+        val width = (expandedWidth() - dp(16) - dp(44) - dp(12) - dp(18)).toInt().coerceAtLeast(10)
+        bodyLayout = if (n.text.isBlank()) null else
+            StaticLayout.Builder.obtain(n.text, 0, n.text.length, bodyPaint, width)
+                .setMaxLines(2)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setIncludePad(false)
+                .build()
+        return bodyLayout
+    }
+
+    // ================================================================ Fenster
+
+    private fun syncWindow(final: Boolean) {
+        val pad = if (final && shape != Shape.EXPANDED) dp(5) else dp(12)
+        val w = if (final) sW.target else max(sW.value, sW.target)
+        val h = if (final) sH.target else max(sH.value, sH.target)
+        val ww = ceil(w + 2 * pad).toInt().coerceAtLeast(2)
+        val wh = ceil(islandTop + h + pad).toInt().coerceAtLeast(2)
+        val touchable = !suppressed && (shape == Shape.COMPACT || shape == Shape.EXPANDED)
+        host.requestWindow(ww, wh, touchable)
+    }
+
+    // ================================================================ Frame-Schleife
+
+    private var framesRunning = false
+    private var lastFrameNs = 0L
+    private val frameCallback = Choreographer.FrameCallback { ts -> onFrame(ts) }
+
+    private fun startFrames() {
+        if (framesRunning) return
+        framesRunning = true
+        lastFrameNs = 0L
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    private fun onFrame(ts: Long) {
+        val dt = if (lastFrameNs == 0L) 1f / 60f else ((ts - lastFrameNs) / 1e9f)
+        lastFrameNs = ts
+        for (s in springs) s.step(dt)
+        invalidate()
+        val now = SystemClock.uptimeMillis()
+        val fading = now - transitionStart < FADE_OUT_MS + FADE_IN_DELAY + FADE_IN_MS
+        if (springs.any { !it.isAtRest } || fading) {
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        } else {
+            framesRunning = false
+            old = null
+            syncWindow(final = true)
+            scheduleTick()
+        }
+    }
+
+    // Langsamer "Tick" für Equalizer, Timer & Fortschritt, wenn sonst nichts animiert.
+    private var tickScheduled = false
+    private val tick = Runnable {
+        tickScheduled = false
+        if (shape == Shape.COMPACT && content is Content.Live && (content as Content.Live).l.chrono) {
+            // Breite folgt der Uhr (9:59 → 10:00)
+            val w = targetWidth(shape, content)
+            if (abs(w - sW.target) > 0.5f) { sW.target = w; syncWindow(false); startFrames() }
+        }
+        invalidate()
+        scheduleTick()
+    }
+
+    private fun tickInterval(): Long {
+        if (!screenOn || shape == Shape.HIDDEN || shape == Shape.IDLE) return -1
+        return when (val c = content) {
+            is Content.Media -> if (c.m.playing) 50 else if (shape == Shape.EXPANDED) 500 else -1
+            is Content.Live -> when {
+                c.l.kind == LiveKind.CALL_INCOMING -> 50
+                c.l.chrono -> 250
+                c.l.indeterminate -> 50
+                else -> -1
+            }
+            else -> -1
+        }
+    }
+
+    private fun scheduleTick() {
+        if (tickScheduled || framesRunning) return
+        val iv = tickInterval()
+        if (iv < 0) return
+        tickScheduled = true
+        handler.postDelayed(tick, iv)
+    }
+
+    // ================================================================ Zeichnen
+
+    private fun currentContentAlpha(now: Long): Float {
+        val t = (now - transitionStart - FADE_IN_DELAY).toFloat() / FADE_IN_MS
+        return ease(t.coerceIn(0f, 1f))
+    }
+
+    private fun ease(t: Float) = 1f - (1f - t) * (1f - t)
+
+    override fun onDraw(canvas: Canvas) {
+        val alpha = sA.value.coerceIn(0f, 1f)
+        if (alpha <= 0.004f) return
+        val cx = width / 2f
+        val press = sPress.value
+        val w = sW.value * press
+        val h = sH.value * (1f - (1f - press) * 0.5f)
+        islandRect.set(cx - w / 2f, islandTop, cx + w / 2f, islandTop + h)
+        val r = min(sR.value, min(w, h) / 2f)
+
+        bgPaint.alpha = (255 * alpha).toInt()
+        canvas.drawRoundRect(islandRect, r, r, bgPaint)
+
+        val now = SystemClock.uptimeMillis()
+        val elapsed = (now - transitionStart).toFloat()
+        val oldAlpha = old?.let { it.alpha * (1f - elapsed / FADE_OUT_MS).coerceIn(0f, 1f) } ?: 0f
+        val newAlpha = currentContentAlpha(now)
+        if (oldAlpha <= 0f && newAlpha <= 0f) return
+
+        canvas.save()
+        clipPath.reset()
+        clipPath.addRoundRect(islandRect, r, r, Path.Direction.CW)
+        canvas.clipPath(clipPath)
+        old?.let { if (oldAlpha > 0.01f) layer(canvas, it.content, it.shape, oldAlpha * alpha, record = false) }
+        if (newAlpha > 0.01f) layer(canvas, content, shape, newAlpha * alpha, record = true)
+        canvas.restore()
+    }
+
+    private fun layer(canvas: Canvas, c: Content, s: Shape, a: Float, record: Boolean) {
+        if (s == Shape.HIDDEN || s == Shape.IDLE) return
+        val cx = width / 2f
+        val w = targetWidth(s, c)
+        val h = targetHeight(s, c)
+        cr.set(cx - w / 2f, islandTop, cx + w / 2f, islandTop + h)
+        val save = canvas.saveLayerAlpha(islandRect, (a * 255).toInt())
+        if (record) {
+            actionHits.clear(); hitPrev.setEmpty(); hitPlay.setEmpty(); hitNext.setEmpty()
+            hitProgress.setEmpty(); hitHeader.setEmpty()
+        }
+        if (s == Shape.COMPACT) drawCompact(canvas, c, cr) else drawExpanded(canvas, c, cr, record)
+        canvas.restoreToCount(save)
+    }
+
+    // ---------------------------------------------------------------- Kompakt
+
+    private fun drawCompact(cv: Canvas, c: Content, r: RectF) {
+        val h = r.height()
+        val cy = r.centerY()
+        val icon = h - dp(12)
+        val lcx = r.left + h / 2f + dp(3)
+        val rcx = r.right - h / 2f - dp(3)
+        when (c) {
+            is Content.Media -> {
+                val m = c.m
+                drawArt(cv, m, lcx - icon / 2f, cy - icon / 2f, icon, dp(6))
+                drawEqualizer(cv, rcx, cy, icon * 0.78f, icon * 0.72f, m.accent, m.playing)
+            }
+            is Content.Live -> drawLiveCompact(cv, c.l, r, lcx, rcx, cy, icon)
+            is Content.Charging -> {
+                val col = batteryColor(c.level)
+                val bw = dp(25); val bh = dp(12.5f)
+                val bl = r.left + dp(15)
+                drawBattery(cv, bl, cy, bw, bh, c.level, col)
+                drawGlyph(cv, icBolt, bl + bw / 2f, cy, dp(11), Color.WHITE)
+                compactPaint.color = col
+                compactPaint.textAlign = Paint.Align.RIGHT
+                cv.drawText("${c.level} %", r.right - dp(15), baseline(compactPaint, cy), compactPaint)
+                compactPaint.textAlign = Paint.Align.LEFT
+            }
+            is Content.Ringer -> {
+                val silent = c.mode == AudioManager.RINGER_MODE_SILENT
+                val vibrate = c.mode == AudioManager.RINGER_MODE_VIBRATE
+                if (silent) {
+                    fill.color = RED
+                    tmp.set(lcx - icon * 0.62f, cy - icon / 2f, lcx + icon * 0.62f, cy + icon / 2f)
+                    cv.drawRoundRect(tmp, icon / 2f, icon / 2f, fill)
+                    drawGlyph(cv, icBell, lcx, cy, icon * 0.7f, Color.WHITE)
+                    stroke.color = Color.WHITE; stroke.strokeWidth = dp(1.6f)
+                    cv.drawLine(lcx - icon * 0.3f, cy - icon * 0.3f, lcx + icon * 0.3f, cy + icon * 0.3f, stroke)
+                } else {
+                    drawGlyph(cv, if (vibrate) icVibrate else icBell, lcx, cy, icon * 0.75f, Color.WHITE)
+                }
+                compactPaint.color = if (silent) RED else Color.WHITE
+                compactPaint.textAlign = Paint.Align.RIGHT
+                cv.drawText(ringerLabel(c.mode), r.right - dp(16), baseline(compactPaint, cy), compactPaint)
+                compactPaint.textAlign = Paint.Align.LEFT
+            }
+            else -> {}
+        }
+    }
+
+    private fun drawLiveCompact(cv: Canvas, l: LiveInfo, r: RectF, lcx: Float, rcx: Float, cy: Float, icon: Float) {
+        when (l.kind) {
+            LiveKind.CALL_INCOMING -> {
+                val pulse = 0.85f + 0.15f * sin(SystemClock.uptimeMillis() / 160f)
+                fill.color = GREEN
+                cv.drawCircle(lcx, cy, icon / 2f * pulse, fill)
+                drawGlyph(cv, icPhone, lcx, cy, icon * 0.58f, Color.WHITE)
+                rightText(cv, l.title, r, cy, Color.WHITE, dp(96))
+            }
+            LiveKind.CALL -> {
+                drawGlyph(cv, icPhone, lcx, cy, icon * 0.72f, GREEN)
+                rightText(cv, chronoText(l), r, cy, GREEN, dp(120))
+            }
+            LiveKind.CHRONO -> {
+                drawSmallIcon(cv, l, lcx, cy, icon * 0.78f)
+                rightText(cv, chronoText(l), r, cy, l.color, dp(120))
+            }
+            LiveKind.PROGRESS -> {
+                drawSmallIcon(cv, l, lcx, cy, icon * 0.78f)
+                drawRing(cv, rcx, cy, icon * 0.42f, l)
+            }
+            LiveKind.GENERIC -> {
+                drawSmallIcon(cv, l, lcx, cy, icon * 0.78f)
+                rightText(cv, l.shortText ?: l.title, r, cy, l.color, dp(96))
+            }
+        }
+    }
+
+    private fun rightText(cv: Canvas, text: String, r: RectF, cy: Float, color: Int, maxW: Float) {
+        compactPaint.color = color
+        compactPaint.textAlign = Paint.Align.RIGHT
+        val t = TextUtils.ellipsize(text, compactPaint, maxW, TextUtils.TruncateAt.END).toString()
+        cv.drawText(t, r.right - dp(15), baseline(compactPaint, cy), compactPaint)
+        compactPaint.textAlign = Paint.Align.LEFT
+    }
+
+    // ---------------------------------------------------------------- Ausgeklappt
+
+    private fun drawExpanded(cv: Canvas, c: Content, r: RectF, record: Boolean) {
+        when (c) {
+            is Content.Notice -> drawNotice(cv, c.n, r)
+            is Content.Media -> drawMediaExpanded(cv, c.m, r, record)
+            is Content.Live -> drawLiveExpanded(cv, c.l, r, record)
+            else -> drawCompact(cv, c, r)
+        }
+    }
+
+    private fun drawNotice(cv: Canvas, n: NoticeInfo, r: RectF) {
+        val pad = dp(16)
+        val iconS = dp(44)
+        val ix = r.left + pad
+        val iy = r.top + pad
+        drawIconDrawable(cv, n.icon, ix, iy, iconS, round = n.iconIsPerson)
+        val tx = ix + iconS + dp(12)
+        val tr = r.right - pad - dp(2)
+
+        smallPaint.textAlign = Paint.Align.RIGHT
+        cv.drawText("jetzt", tr, iy + dp(12), smallPaint)
+        val nowW = smallPaint.measureText("jetzt") + dp(8)
+        smallPaint.textAlign = Paint.Align.LEFT
+        cv.drawText(ellipsize(n.appLabel, smallPaint, tr - tx - nowW), tx, iy + dp(12), smallPaint)
+        cv.drawText(ellipsize(n.title, titlePaint, tr - tx), tx, iy + dp(31), titlePaint)
+
+        noticeBody(n)?.let { layout ->
+            cv.save()
+            cv.translate(tx, iy + dp(38))
+            layout.draw(cv)
+            cv.restore()
+        }
+    }
+
+    private fun drawMediaExpanded(cv: Canvas, m: MediaInfo, r: RectF, record: Boolean) {
+        val pad = dp(18)
+        val art = dp(56)
+        val ax = r.left + pad
+        val ay = r.top + pad
+        drawArt(cv, m, ax, ay, art, dp(12))
+
+        val eqW = dp(22)
+        val tx = ax + art + dp(13)
+        val tr = r.right - pad - eqW - dp(12)
+        cv.drawText(ellipsize(m.title, titlePaint, tr - tx), tx, ay + dp(24), titlePaint)
+        val sub = m.artist.ifBlank { m.appLabel }
+        cv.drawText(ellipsize(sub, bodyPaint, tr - tx), tx, ay + dp(44), bodyPaint)
+        drawEqualizer(cv, r.right - pad - eqW / 2f, ay + art / 2f, eqW, dp(20), m.accent, m.playing)
+        if (record) hitHeader.set(ax, ay, tr, ay + art)
+
+        // Fortschritt
+        val py = ay + art + dp(20)
+        if (m.duration > 0) {
+            val pos = m.currentPosition()
+            val labelW = dp(44)
+            smallPaint.textAlign = Paint.Align.LEFT
+            cv.drawText(fmt(pos), r.left + pad, baseline(smallPaint, py), smallPaint)
+            smallPaint.textAlign = Paint.Align.RIGHT
+            cv.drawText("-" + fmt(max(0, m.duration - pos)), r.right - pad, baseline(smallPaint, py), smallPaint)
+            smallPaint.textAlign = Paint.Align.LEFT
+            val bl = r.left + pad + labelW
+            val br = r.right - pad - labelW
+            val bh = dp(5)
+            fill.color = 0x40FFFFFF
+            cv.drawRoundRect(bl, py - bh / 2, br, py + bh / 2, bh / 2, bh / 2, fill)
+            fill.color = 0xF0FFFFFF.toInt()
+            val f = (pos.toFloat() / m.duration).coerceIn(0f, 1f)
+            cv.drawRoundRect(bl, py - bh / 2, bl + max(bh, (br - bl) * f), py + bh / 2, bh / 2, bh / 2, fill)
+            if (record && m.canSeek) hitProgress.set(bl, py - dp(14), br, py + dp(14))
+        }
+
+        // Steuerung
+        val cy = py + dp(36)
+        val cx = r.centerX()
+        val gap = dp(78)
+        drawGlyph(cv, icPrev, cx - gap, cy, dp(30), Color.WHITE)
+        drawGlyph(cv, if (m.playing) icPause else icPlay, cx, cy, dp(36), Color.WHITE)
+        drawGlyph(cv, icNext, cx + gap, cy, dp(30), Color.WHITE)
+        if (record) {
+            val hs = dp(26)
+            hitPrev.set(cx - gap - hs, cy - hs, cx - gap + hs, cy + hs)
+            hitPlay.set(cx - hs, cy - hs, cx + hs, cy + hs)
+            hitNext.set(cx + gap - hs, cy - hs, cx + gap + hs, cy + hs)
+        }
+    }
+
+    private fun drawLiveExpanded(cv: Canvas, l: LiveInfo, r: RectF, record: Boolean) {
+        val pad = dp(16)
+        val iconS = dp(46)
+        val ix = r.left + pad
+        val iy = r.top + pad + dp(3)
+        val isCall = l.kind == LiveKind.CALL || l.kind == LiveKind.CALL_INCOMING
+        if (l.bigIcon != null) {
+            drawIconDrawable(cv, l.bigIcon, ix, iy, iconS, round = true)
+        } else if (isCall) {
+            fill.color = 0xFF2C2C2E.toInt()
+            cv.drawCircle(ix + iconS / 2, iy + iconS / 2, iconS / 2, fill)
+            drawGlyph(cv, icPhone, ix + iconS / 2, iy + iconS / 2, iconS * 0.5f, GREEN)
+        } else {
+            drawIconDrawable(cv, l.appIcon, ix, iy, iconS, round = false)
+        }
+
+        // Rechter Block
+        var rightEdge = r.right - pad
+        val headerCy = iy + iconS / 2
+        if (l.kind == LiveKind.CALL_INCOMING && l.actions.isNotEmpty()) {
+            val bs = dp(44)
+            val ordered = l.actions.sortedBy { if (it.tone == ActionInfo.POSITIVE) 1 else 0 }.takeLast(2)
+            var x = rightEdge - bs
+            for (a in ordered.reversed()) {
+                fill.color = when (a.tone) {
+                    ActionInfo.POSITIVE -> GREEN
+                    ActionInfo.NEGATIVE -> RED
+                    else -> 0xFF3A3A3C.toInt()
+                }
+                cv.drawCircle(x + bs / 2, headerCy, bs / 2, fill)
+                cv.save()
+                if (a.tone == ActionInfo.NEGATIVE) cv.rotate(135f, x + bs / 2, headerCy)
+                drawGlyph(cv, icPhone, x + bs / 2, headerCy, bs * 0.5f, Color.WHITE)
+                cv.restore()
+                if (record) actionHits.add(RectF(x - dp(4), headerCy - bs / 2 - dp(6), x + bs + dp(4), headerCy + bs / 2 + dp(6)) to a)
+                x -= bs + dp(12)
+            }
+            rightEdge = x + bs
+        } else if (l.chrono) {
+            bigPaint.color = l.color
+            bigPaint.textAlign = Paint.Align.RIGHT
+            val t = chronoText(l)
+            cv.drawText(t, rightEdge, baseline(bigPaint, headerCy), bigPaint)
+            bigPaint.textAlign = Paint.Align.LEFT
+            rightEdge -= bigPaint.measureText(t) + dp(12)
+        } else if (l.kind == LiveKind.PROGRESS && l.progressMax > 0) {
+            val pct = "${(100f * l.progress / l.progressMax).toInt()} %"
+            titlePaint.color = l.color
+            titlePaint.textAlign = Paint.Align.RIGHT
+            cv.drawText(pct, rightEdge, baseline(titlePaint, headerCy), titlePaint)
+            titlePaint.textAlign = Paint.Align.LEFT
+            titlePaint.color = Color.WHITE
+            rightEdge -= titlePaint.measureText(pct) + dp(12)
+        }
+
+        // Texte
+        val tx = ix + iconS + dp(12)
+        val tw = rightEdge - tx
+        val label = when (l.kind) {
+            LiveKind.CALL_INCOMING -> "Eingehender Anruf"
+            else -> l.appLabel
+        }
+        cv.drawText(ellipsize(label, smallPaint, tw), tx, iy + dp(10), smallPaint)
+        cv.drawText(ellipsize(l.title, titlePaint, tw), tx, iy + dp(29), titlePaint)
+        if (l.text.isNotBlank()) cv.drawText(ellipsize(l.text, bodyPaint, tw), tx, iy + dp(47), bodyPaint)
+
+        var y = r.top + pad + dp(52)
+        if (l.hasProgress && l.kind != LiveKind.CALL_INCOMING) {
+            val bh = dp(5)
+            val py = y + dp(8)
+            fill.color = 0x40FFFFFF
+            cv.drawRoundRect(r.left + pad, py - bh / 2, r.right - pad, py + bh / 2, bh / 2, bh / 2, fill)
+            fill.color = l.color
+            if (l.indeterminate || l.progressMax <= 0) {
+                val span = (r.width() - 2 * pad) * 0.3f
+                val t = (SystemClock.uptimeMillis() % 1400L) / 1400f
+                val start = r.left + pad - span + (r.width() - 2 * pad + span) * t
+                cv.save()
+                cv.clipRect(r.left + pad, py - bh, r.right - pad, py + bh)
+                cv.drawRoundRect(start, py - bh / 2, start + span, py + bh / 2, bh / 2, bh / 2, fill)
+                cv.restore()
+            } else {
+                val f = (l.progress.toFloat() / l.progressMax).coerceIn(0f, 1f)
+                cv.drawRoundRect(r.left + pad, py - bh / 2, r.left + pad + max(bh, (r.width() - 2 * pad) * f), py + bh / 2, bh / 2, bh / 2, fill)
+            }
+            y += dp(16)
+        }
+
+        if (l.actions.isNotEmpty() && l.kind != LiveKind.CALL_INCOMING) {
+            val n = l.actions.size
+            val gap = dp(8)
+            val bw = (r.width() - 2 * pad - gap * (n - 1)) / n
+            val top = y + dp(10)
+            val bh = dp(38)
+            for ((i, a) in l.actions.withIndex()) {
+                val left = r.left + pad + i * (bw + gap)
+                tmp.set(left, top, left + bw, top + bh)
+                fill.color = when (a.tone) {
+                    ActionInfo.POSITIVE -> GREEN
+                    ActionInfo.NEGATIVE -> RED
+                    else -> 0xFF2C2C2E.toInt()
+                }
+                cv.drawRoundRect(tmp, bh / 2, bh / 2, fill)
+                buttonPaint.textAlign = Paint.Align.CENTER
+                cv.drawText(ellipsize(a.title, buttonPaint, bw - dp(16)), tmp.centerX(), baseline(buttonPaint, tmp.centerY()), buttonPaint)
+                buttonPaint.textAlign = Paint.Align.LEFT
+                if (record) actionHits.add(RectF(tmp) to a)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Zeichen-Helfer
+
+    private fun baseline(p: Paint, cy: Float) = cy - (p.descent() + p.ascent()) / 2f
+
+    private fun ellipsize(s: String, p: TextPaint, w: Float): String =
+        if (w <= 0) "" else TextUtils.ellipsize(s, p, w, TextUtils.TruncateAt.END).toString()
+
+    private fun drawGlyph(cv: Canvas, d: Drawable, cx: Float, cy: Float, size: Float, color: Int) {
+        val half = size / 2f
+        d.setBounds((cx - half).toInt(), (cy - half).toInt(), (cx + half).toInt(), (cy + half).toInt())
+        d.setTint(color)
+        d.draw(cv)
+    }
+
+    private fun drawSmallIcon(cv: Canvas, l: LiveInfo, cx: Float, cy: Float, size: Float) {
+        val d = l.smallIcon
+        if (d != null) {
+            drawGlyph(cv, d, cx, cy, size, l.color)
+        } else if (l.kind == LiveKind.CHRONO) {
+            drawGlyph(cv, icTimer, cx, cy, size, l.color)
+        } else {
+            drawIconDrawable(cv, l.appIcon, cx - size / 2, cy - size / 2, size, round = false)
+        }
+    }
+
+    private fun drawIconDrawable(cv: Canvas, d: Drawable?, x: Float, y: Float, size: Float, round: Boolean) {
+        if (d == null) {
+            fill.color = 0xFF2C2C2E.toInt()
+            cv.drawCircle(x + size / 2, y + size / 2, size / 2, fill)
+            return
+        }
+        if (round) {
+            cv.save()
+            clipPathTmp.reset()
+            clipPathTmp.addCircle(x + size / 2, y + size / 2, size / 2, Path.Direction.CW)
+            cv.clipPath(clipPathTmp)
+        }
+        d.setBounds(x.toInt(), y.toInt(), (x + size).toInt(), (y + size).toInt())
+        d.draw(cv)
+        if (round) cv.restore()
+    }
+
+    private val clipPathTmp = Path()
+
+    private fun drawArt(cv: Canvas, m: MediaInfo, x: Float, y: Float, size: Float, radius: Float) {
+        val b: Bitmap? = m.art
+        if (b == null) {
+            fill.color = 0xFF2C2C2E.toInt()
+            cv.drawRoundRect(x, y, x + size, y + size, radius, radius, fill)
+            val ai = m.appIcon
+            if (ai != null) drawIconDrawable(cv, ai, x + size * 0.15f, y + size * 0.15f, size * 0.7f, round = false)
+            else drawGlyph(cv, icMusic, x + size / 2, y + size / 2, size * 0.6f, m.accent)
+            return
+        }
+        val shader = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val scale = max(size / b.width, size / b.height)
+        shaderMatrix.reset()
+        shaderMatrix.setScale(scale, scale)
+        shaderMatrix.postTranslate(x + (size - b.width * scale) / 2f, y + (size - b.height * scale) / 2f)
+        shader.setLocalMatrix(shaderMatrix)
+        bmpPaint.shader = shader
+        cv.drawRoundRect(x, y, x + size, y + size, radius, radius, bmpPaint)
+        bmpPaint.shader = null
+    }
+
+    private fun drawEqualizer(cv: Canvas, cx: Float, cy: Float, w: Float, h: Float, color: Int, playing: Boolean) {
+        val bars = 4
+        val gap = w * 0.16f
+        val bw = (w - gap * (bars - 1)) / bars
+        val t = SystemClock.uptimeMillis() / 1000f
+        fill.color = color
+        for (i in 0 until bars) {
+            val amp = if (playing) {
+                val a = 0.5f + 0.5f * sin(t * SPEEDS[i] + PHASES[i])
+                val b = 0.5f + 0.5f * sin(t * SPEEDS[3 - i] * 0.61f + PHASES[i] * 2f)
+                0.25f + 0.75f * (0.65f * a + 0.35f * b)
+            } else 0.22f
+            val bh = max(bw, h * amp)
+            val x = cx - w / 2f + i * (bw + gap)
+            cv.drawRoundRect(x, cy - bh / 2f, x + bw, cy + bh / 2f, bw / 2f, bw / 2f, fill)
+        }
+    }
+
+    private fun drawRing(cv: Canvas, cx: Float, cy: Float, radius: Float, l: LiveInfo) {
+        stroke.strokeWidth = dp(3f)
+        stroke.color = 0x40FFFFFF
+        cv.drawCircle(cx, cy, radius, stroke)
+        stroke.color = l.color
+        tmp.set(cx - radius, cy - radius, cx + radius, cy + radius)
+        if (l.indeterminate || l.progressMax <= 0) {
+            val start = (SystemClock.uptimeMillis() % 1000L) * 0.36f
+            cv.drawArc(tmp, start, 90f, false, stroke)
+        } else {
+            cv.drawArc(tmp, -90f, 360f * (l.progress.toFloat() / l.progressMax).coerceIn(0f, 1f), false, stroke)
+        }
+    }
+
+    private fun drawBattery(cv: Canvas, left: Float, cy: Float, w: Float, h: Float, level: Int, color: Int) {
+        val rr = h * 0.32f
+        stroke.strokeWidth = dp(1.2f)
+        stroke.color = 0x80FFFFFF.toInt()
+        tmp.set(left, cy - h / 2, left + w, cy + h / 2)
+        cv.drawRoundRect(tmp, rr, rr, stroke)
+        fill.color = 0x80FFFFFF.toInt()
+        cv.drawRoundRect(left + w + dp(1.2f), cy - h * 0.18f, left + w + dp(2.8f), cy + h * 0.18f, dp(1f), dp(1f), fill)
+        val inset = dp(2f)
+        fill.color = color
+        val fw = (w - 2 * inset) * (level.coerceIn(0, 100) / 100f)
+        cv.drawRoundRect(left + inset, cy - h / 2 + inset, left + inset + max(dp(2f), fw), cy + h / 2 - inset, rr * 0.6f, rr * 0.6f, fill)
+    }
+
+    private fun batteryColor(level: Int) = when {
+        level <= 20 -> RED
+        level <= 35 -> YELLOW
+        else -> GREEN
+    }
+
+    private fun ringerLabel(mode: Int) = when (mode) {
+        AudioManager.RINGER_MODE_SILENT -> "Lautlos"
+        AudioManager.RINGER_MODE_VIBRATE -> "Vibrieren"
+        else -> "Ton an"
+    }
+
+    private fun chronoText(l: LiveInfo): String {
+        val now = System.currentTimeMillis()
+        val ms = if (l.countDown) l.chronoBase - now else now - l.chronoBase
+        val neg = ms < 0 && l.countDown
+        val s = (if (l.countDown) abs(ms) + 999 else max(0L, ms)) / 1000
+        val h = s / 3600
+        val m = (s % 3600) / 60
+        val sec = s % 60
+        val core = if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+        return if (neg) "−$core" else core
+    }
+
+    private fun fmt(ms: Long): String {
+        val s = ms / 1000
+        return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+    }
+
+    // ================================================================ Berührung
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var consumed = false
+    private var downOutside = false
+    private val longPress = Runnable {
+        if (shape == Shape.COMPACT && (content is Content.Media || content is Content.Live)) {
+            consumed = true
+            expandUser()
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_OUTSIDE -> {
+                if (shape == Shape.EXPANDED) collapse()
+                return false
+            }
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x; downY = e.y; consumed = false
+                downOutside = !islandRect.contains(e.x, e.y)
+                if (downOutside) {
+                    if (shape == Shape.EXPANDED) {
+                        consumed = true
+                        collapse()
+                    }
+                    return true
+                }
+                if (shape == Shape.COMPACT) {
+                    sPress.target = 0.96f; startFrames()
+                }
+                handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = e.x - downX
+                val dy = e.y - downY
+                if (abs(dx) > touchSlop || abs(dy) > touchSlop) handler.removeCallbacks(longPress)
+                if (!consumed && dy > dp(26) && shape != Shape.EXPANDED) {
+                    consumed = true
+                    release()
+                    host.openNotificationShade()
+                } else if (!consumed && dy < -dp(20) && shape == Shape.EXPANDED) {
+                    consumed = true
+                    collapse()
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                handler.removeCallbacks(longPress)
+                release()
+                if (!consumed && !downOutside && abs(e.x - downX) < touchSlop * 2 && abs(e.y - downY) < touchSlop * 2) onTap(e.x, e.y)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                handler.removeCallbacks(longPress)
+                release()
+            }
+        }
+        return true
+    }
+
+    private fun release() {
+        if (sPress.target != 1f) {
+            sPress.target = 1f; startFrames()
+        }
+    }
+
+    private fun onTap(x: Float, y: Float) {
+        when (shape) {
+            Shape.COMPACT -> when (content) {
+                is Content.Media, is Content.Live -> expandUser()
+                else -> {
+                    transientContent = null
+                    refresh()
+                }
+            }
+            Shape.EXPANDED -> tapExpanded(x, y)
+            else -> {}
+        }
+    }
+
+    private fun tapExpanded(x: Float, y: Float) {
+        for ((rect, action) in actionHits) {
+            if (rect.contains(x, y)) {
+                performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                action.local?.invoke()
+                send(action.intent)
+                collapse()
+                return
+            }
+        }
+        when (val c = content) {
+            is Content.Media -> {
+                val ctl = c.m.controller?.transportControls
+                bumpExpandTimeout()
+                when {
+                    hitPlay.contains(x, y) -> {
+                        performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                        if (c.m.playing) ctl?.pause() else ctl?.play()
+                    }
+                    hitPrev.contains(x, y) -> {
+                        performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                        ctl?.skipToPrevious()
+                    }
+                    hitNext.contains(x, y) -> {
+                        performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                        ctl?.skipToNext()
+                    }
+                    hitProgress.contains(x, y) && c.m.duration > 0 -> {
+                        val f = ((x - hitProgress.left) / hitProgress.width()).coerceIn(0f, 1f)
+                        ctl?.seekTo((c.m.duration * f).toLong())
+                    }
+                    hitHeader.contains(x, y) -> {
+                        send(c.m.controller?.sessionActivity)
+                        collapse()
+                    }
+                }
+            }
+            is Content.Notice -> {
+                val n = c.n
+                n.local?.invoke()
+                send(n.contentIntent)
+                if (n.autoCancel) NotifListener.instance?.dismiss(n.key)
+                collapse()
+            }
+            is Content.Live -> {
+                send(c.l.contentIntent)
+                collapse()
+            }
+            else -> collapse()
+        }
+    }
+
+    private fun send(pi: PendingIntent?) {
+        pi ?: return
+        try {
+            val opts = ActivityOptions.makeBasic()
+            if (Build.VERSION.SDK_INT >= 36) {
+                opts.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS)
+            } else if (Build.VERSION.SDK_INT >= 34) {
+                @Suppress("DEPRECATION")
+                opts.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+            }
+            pi.send(context, 0, null, null, null, null, opts.toBundle())
+        } catch (e: Exception) {
+            Log.w("Insel", "PendingIntent fehlgeschlagen", e)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        handler.removeCallbacksAndMessages(null)
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        framesRunning = false
+        tickScheduled = false
+        super.onDetachedFromWindow()
+    }
+
+    companion object {
+        const val GREY = 0x99EBEBF5.toInt()
+        const val GREEN = 0xFF30D158.toInt()
+        const val RED = 0xFFFF453A.toInt()
+        const val YELLOW = 0xFFFFD60A.toInt()
+
+        private const val NOTICE_MS = 5000L
+        private const val TRANSIENT_MS = 2800L
+        private const val EXPANDED_MS = 8000L
+        private const val FADE_OUT_MS = 110f
+        private const val FADE_IN_DELAY = 90L
+        private const val FADE_IN_MS = 220f
+
+        private val SPEEDS = floatArrayOf(7.3f, 9.1f, 6.1f, 10.7f)
+        private val PHASES = floatArrayOf(0f, 1.7f, 0.9f, 2.6f)
+    }
+}

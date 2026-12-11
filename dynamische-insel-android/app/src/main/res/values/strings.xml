@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dynamische Insel</string>
+    <string name="a11y_summary">Zeigt die Dynamische Insel um die Frontkamera.</string>
+    <string name="a11y_description">Zeigt eine Dynamische Insel um die Frontkamera an: Musik, Benachrichtigungen, Timer, Anrufe und Ladestand.\n\nDie Bedienungshilfe wird nur benötigt, um über der Statusleiste zeichnen zu dürfen und um zu erkennen, wann die Benachrichtigungsleiste offen ist. Die App liest keine Bildschirminhalte und hat keinen Internetzugriff.</string>
+</resources>
