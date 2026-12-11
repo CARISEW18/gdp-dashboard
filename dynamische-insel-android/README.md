@@ -39,7 +39,9 @@ Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Date
 5. Fertig: Die Insel erscheint um die Kamera. Unter **Ausprobieren** gibt es Test-Knöpfe (Nachricht, Timer, Laden).
 
 ### Tipps
-- **Position/Größe** passt du mit den Schiebereglern an, bis die Pille genau um dein Kameraloch sitzt.
+- **Position/Größe** passt du mit den Schiebereglern an, bis die Pille genau um dein Kameraloch sitzt. „Position zurücksetzen“ stellt alles auf Standard.
+- Unter den Reglern stehen **Messwerte** (Bildschirmgröße, erkannte Kamera-Position, gemessene Fensterposition). Sitzt die Insel falsch, hilft ein Screenshot davon bei der Fehlersuche.
+- Seit Version 1.1 erkennt die App, wenn das Handy die Kameraposition in der vollen Panel-Auflösung (QHD+) meldet, obwohl der Bildschirm auf FHD+ läuft – vorher saß die Insel dann seitlich neben der Kamera.
 - **Doppelte Pop-ups:** Android zeigt neue Nachrichten zusätzlich als eigenes Pop-up. Wer nur die Insel möchte, kann Pop-ups pro App abschalten
   (Einstellungen → Benachrichtigungen → App-Benachrichtigungen → App → „Als Pop-up anzeigen“ aus) oder in der Insel-App „Neue Benachrichtigungen“ ausschalten.
 - **Insel verschwindet nie / ist nie zu sehen?** Testweise „Bei offener Benachrichtigungsleiste“ und „Im Vollbild“ unter *Ausblenden* ausschalten.

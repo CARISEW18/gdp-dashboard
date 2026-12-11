@@ -25,6 +25,9 @@ object IslandHub {
     /** true, solange die Bedienungshilfe (Overlay) läuft. */
     var islandRunning = false
 
+    /** Messwerte zur Positionierung (werden in den Einstellungen angezeigt). */
+    var diagnostics: String = ""
+
     /** true, solange der Benachrichtigungszugriff verbunden ist. */
     var listenerConnected = false
 

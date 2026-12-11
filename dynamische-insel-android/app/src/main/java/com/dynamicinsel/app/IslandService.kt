@@ -217,19 +217,65 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
         val idleH = prefs.heightDp * d
         val idleW = prefs.widthDp * d
         val h = hole
-        val cx: Float
-        val cy: Float
-        if (h != null && !landscape) {
-            cx = h.centerX()
-            cy = h.centerY()
-        } else {
-            cx = sw / 2f
-            cy = max(idleH / 2f + 4 * d, statusBarHeight() / 2f)
-        }
-        anchorX = (cx + prefs.offsetXDp * d).roundToInt()
-        val top = (cy - idleH / 2f + prefs.offsetYDp * d).coerceAtLeast(0f)
+        val mode = display.mode
+        val physShort = minOf(mode.physicalWidth, mode.physicalHeight).toFloat()
+        val curShort = minOf(sw, screenH).toFloat()
+        val ratio = if (curShort > 0f && physShort > 0f) physShort / curShort else 1f
+        val fallbackCy = max(idleH / 2f + 4 * d, statusBarHeight() / 2f)
+        val cam = CameraLocator.locate(
+            if (h != null && !landscape) floatArrayOf(h.left, h.top, h.right, h.bottom) else null,
+            sw, ratio, fallbackCy,
+        )
+        anchorX = (cam.cx + prefs.offsetXDp * d).roundToInt()
+        val top = (cam.cy - idleH / 2f + prefs.offsetYDp * d).coerceAtLeast(0f)
+        lastCam = cam
+        lastRatio = ratio
+        screenW = sw
         v.setGeometry(sw, top, idleW, idleH)
         updateSuppression()
+        publishDiagnostics()
+    }
+
+    // ================================================================ Diagnose & Positions-Kontrolle
+
+    private var lastCam: CameraLocator.Result? = null
+    private var lastRatio = 1f
+    private var screenW = 0
+    private var xFix = 0
+    private var measuredLeft = Int.MIN_VALUE
+    private val locTmp = IntArray(2)
+    private val verifyRunnable = Runnable { verifyPosition() }
+
+    /** Prüft, ob das Fenster wirklich dort liegt, wo es hin soll, und korrigiert Abweichungen. */
+    private fun verifyPosition() {
+        val v = island ?: return
+        if (!v.isAttachedToWindow || v.width != lp.width) {
+            handler.postDelayed(verifyRunnable, 250)
+            return
+        }
+        v.getLocationOnScreen(locTmp)
+        measuredLeft = locTmp[0]
+        val intendedLeft = anchorX - lp.width / 2
+        val err = locTmp[0] - intendedLeft
+        if (kotlin.math.abs(err) > 1 && kotlin.math.abs(xFix + err) < screenW / 4) {
+            xFix += err
+            applyLayout()
+        }
+        publishDiagnostics()
+    }
+
+    private fun publishDiagnostics() {
+        val cam = lastCam ?: return
+        val d = resources.displayMetrics.density
+        val src = when {
+            !cam.found -> "kein Kameraloch gemeldet → Mitte"
+            cam.scaled -> "gemeldet bei x=${cam.rawCx.roundToInt()} → Auflösung ×%.2f umgerechnet".format(lastRatio)
+            else -> "gemeldet bei x=${cam.rawCx.roundToInt()}, y=${cam.rawCy.roundToInt()}"
+        }
+        val win = if (measuredLeft == Int.MIN_VALUE) "" else
+            " · Fenster gemessen x=$measuredLeft (soll ${anchorX - lp.width / 2}${if (xFix != 0) ", korrigiert um $xFix" else ""})"
+        IslandHub.diagnostics = "Bildschirm ${screenW}×$screenH px, Dichte %.2f · Kamera-Mitte x=${cam.cx.roundToInt()}, y=${cam.cy.roundToInt()} ($src)$win"
+            .format(d)
     }
 
     private fun max(a: Float, b: Float) = if (a > b) a else b
@@ -256,20 +302,28 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
         val v = island ?: return
         val w = width + (width and 1)
         val x = anchorX - w / 2
+        if (v.parent == null) return
         var flags = lp.flags
         flags = if (touchable) flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         else flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        if (lp.width == w && lp.height == height && lp.x == x && lp.flags == flags) return
+        if (lp.width == w && lp.height == height && lp.x == x - xFix && lp.flags == flags) return
         lp.width = w
         lp.height = height
-        lp.x = x
-        lp.y = 0
         lp.flags = flags
+        applyLayout()
+    }
+
+    private fun applyLayout() {
+        val v = island ?: return
+        lp.x = anchorX - lp.width / 2 - xFix
+        lp.y = 0
         try {
             wm?.updateViewLayout(v, lp)
         } catch (e: Exception) {
             Log.w(TAG, "updateViewLayout", e)
         }
+        handler.removeCallbacks(verifyRunnable)
+        handler.postDelayed(verifyRunnable, 400)
     }
 
     override fun openNotificationShade() {

@@ -23,6 +23,14 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private lateinit var prefs: Prefs
+    private var diagView: TextView? = null
+    private val diagLoop = object : Runnable {
+        override fun run() {
+            diagView?.text = if (IslandHub.islandRunning && IslandHub.diagnostics.isNotEmpty())
+                "Messwerte: ${IslandHub.diagnostics}" else "Messwerte erscheinen, sobald die Bedienungshilfe läuft."
+            handler.postDelayed(this, 1000)
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,9 +47,30 @@ class MainActivity : Activity() {
         val look = findViewById<LinearLayout>(R.id.cardLook)
         addSlider(look, "Breite", Prefs.WIDTH, 96, 50, 200, "dp")
         addSlider(look, "Höhe", Prefs.HEIGHT, 32, 20, 50, "dp")
-        addSlider(look, "Nach oben / unten", Prefs.OFFSET_Y, 0, -20, 40, "dp")
-        addSlider(look, "Nach links / rechts", Prefs.OFFSET_X, 0, -60, 60, "dp")
+        addSlider(look, "Nach oben / unten", Prefs.OFFSET_Y, 0, -30, 60, "dp")
+        addSlider(look, "Nach links / rechts", Prefs.OFFSET_X, 0, -150, 150, "dp")
         addSwitch(look, "Insel immer zeigen", "Auch ohne Aktivität als kleine Pille um die Kamera", Prefs.SHOW_IDLE, true)
+        look.addView(Button(this).apply {
+            text = "Position zurücksetzen"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setBackgroundResource(R.drawable.btn)
+            setPadding(dp(18), 0, dp(18), 0)
+            setOnClickListener {
+                prefs.put(Prefs.OFFSET_X, 0)
+                prefs.put(Prefs.OFFSET_Y, 0)
+                prefs.put(Prefs.WIDTH, 96)
+                prefs.put(Prefs.HEIGHT, 32)
+                recreate()
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)).apply { topMargin = dp(8) })
+        diagView = TextView(this).apply {
+            textSize = 12f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, dp(12), 0, dp(4))
+            setTextIsSelectable(true)
+        }
+        look.addView(diagView)
 
         val show = findViewById<LinearLayout>(R.id.cardShow)
         addSwitch(show, "Neue Benachrichtigungen", "Kurz ausgeklappt mit Absender und Text", Prefs.SHOW_NOTIFICATIONS, true)
@@ -65,6 +94,13 @@ class MainActivity : Activity() {
         updateStatus()
         // Status kurz nach dem Zurückkehren erneut prüfen (Dienste verbinden sich asynchron).
         handler.postDelayed({ updateStatus() }, 800)
+        handler.removeCallbacks(diagLoop)
+        handler.post(diagLoop)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(diagLoop)
+        super.onPause()
     }
 
     // ---------------------------------------------------------------- Status
