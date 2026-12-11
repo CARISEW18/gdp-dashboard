@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/scroll"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:clipToPadding="false"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:id="@+id/root"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="40dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginTop="72dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="Dynamische Insel"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textSize="34sp" />
+
+        <TextView
+            android:id="@+id/subtitle"
+            style="@style/Hint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginTop="4dp"
+            android:text="Für dein Galaxy – Musik, Anrufe, Timer, Benachrichtigungen und Laden direkt um die Frontkamera."
+            android:textSize="15sp" />
+
+        <!-- ============ Einrichtung ============ -->
+        <TextView style="@style/CardTitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Einrichtung" />
+
+        <LinearLayout style="@style/Card" android:layout_width="match_parent" android:layout_height="wrap_content">
+
+            <LinearLayout style="@style/Row" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+                <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/Label" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="1 · Benachrichtigungszugriff" />
+                    <TextView android:id="@+id/statusListener" style="@style/Hint" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+                </LinearLayout>
+                <Button android:id="@+id/btnListener" android:layout_width="wrap_content" android:layout_height="40dp" android:background="@drawable/btn" android:minWidth="0dp" android:paddingStart="18dp" android:paddingEnd="18dp" android:text="Erlauben" android:textAllCaps="false" android:textColor="#FFFFFF" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/Row" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+                <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/Label" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="2 · Bedienungshilfe einschalten" />
+                    <TextView android:id="@+id/statusA11y" style="@style/Hint" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+                </LinearLayout>
+                <Button android:id="@+id/btnA11y" android:layout_width="wrap_content" android:layout_height="40dp" android:background="@drawable/btn" android:minWidth="0dp" android:paddingStart="18dp" android:paddingEnd="18dp" android:text="Öffnen" android:textAllCaps="false" android:textColor="#FFFFFF" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/Row" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+                <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/Label" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="3 · Mikrofon (optional)" />
+                    <TextView android:id="@+id/statusMic" style="@style/Hint" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+                </LinearLayout>
+                <Button android:id="@+id/btnMic" android:layout_width="wrap_content" android:layout_height="40dp" android:background="@drawable/btn" android:minWidth="0dp" android:paddingStart="18dp" android:paddingEnd="18dp" android:text="Erlauben" android:textAllCaps="false" android:textColor="#FFFFFF" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/restrictedHint"
+                style="@style/Hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:paddingBottom="8dp"
+                android:text="Schalter ausgegraut oder Hinweis „Eingeschränkte Einstellung“? Dann: App-Info öffnen → oben rechts ⋮ → „Eingeschränkte Einstellungen zulassen“ → danach Schritt 1 und 2 wiederholen.\n\nBedienungshilfe auf dem Galaxy: Einstellungen → Bedienungshilfen → Installierte Apps → Dynamische Insel." />
+
+            <Button
+                android:id="@+id/btnAppInfo"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/btn"
+                android:minWidth="0dp"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="App-Info öffnen"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF" />
+        </LinearLayout>
+
+        <!-- ============ Aussehen ============ -->
+        <TextView style="@style/CardTitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Aussehen &amp; Position" />
+
+        <LinearLayout android:id="@+id/cardLook" style="@style/Card" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingTop="12dp" android:paddingBottom="12dp" />
+
+        <!-- ============ Inhalte ============ -->
+        <TextView style="@style/CardTitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Was die Insel anzeigt" />
+
+        <LinearLayout android:id="@+id/cardShow" style="@style/Card" android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <!-- ============ Ausblenden ============ -->
+        <TextView style="@style/CardTitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Ausblenden" />
+
+        <LinearLayout android:id="@+id/cardHide" style="@style/Card" android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <!-- ============ Testen ============ -->
+        <TextView style="@style/CardTitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Ausprobieren" />
+
+        <LinearLayout style="@style/Card" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingTop="14dp" android:paddingBottom="14dp">
+
+            <TextView style="@style/Hint" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingBottom="12dp" android:text="Antippen oder nach unten ziehen klappt die Insel auf, nach oben schieben klappt sie zu (sie folgt dabei dem Finger). Benachrichtigungen stapeln sich in der Insel: aufgeklappt nach links oder rechts wischen löscht sie. Ist nichts los, öffnet Runterziehen oder seitliches Wegschnippen der leeren Insel den Schnellzugriff mit Notiz und Sprachaufnahme. Laufen mehrere Aktivitäten (z. B. Musik und Timer), erscheint die zweite als kleine Blase daneben. Neben der Insel nach unten wischen öffnet die Benachrichtigungsleiste." />
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                <Button android:id="@+id/testNotice" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Nachricht" android:textAllCaps="false" android:textColor="#FFFFFF" />
+                <Button android:id="@+id/testTimer" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Timer" android:textAllCaps="false" android:textColor="#FFFFFF" />
+                <Button android:id="@+id/testCharge" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Laden" android:textAllCaps="false" android:textColor="#FFFFFF" />
+            </LinearLayout>
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
+                <Button android:id="@+id/testStack" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Drei auf einmal" android:textAllCaps="false" android:textColor="#FFFFFF" />
+                <Button android:id="@+id/testQuick" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Schnellzugriff" android:textAllCaps="false" android:textColor="#FFFFFF" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView
+            style="@style/Hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginTop="18dp"
+            android:layout_marginEnd="8dp"
+            android:text="🔒 Diese App hat keinen Internetzugriff. Deine Benachrichtigungen werden nur auf dem Handy angezeigt und nirgendwohin gesendet." />
+    </LinearLayout>
+</ScrollView>
