@@ -45,7 +45,7 @@ class IslandRenderTest {
     private val outDir = File(System.getProperty("shots.dir") ?: "screenshots").apply { mkdirs() }
     private val density get() = app.resources.displayMetrics.density
     private val screenW = 1080
-    private val sceneH = 560
+    private val sceneH = 860
     private val holeCy = 56f
     private val holeR = 19f
 
@@ -144,6 +144,21 @@ class IslandRenderTest {
         touch(MotionEvent.ACTION_DOWN, x, y)
         idle(60)
         touch(MotionEvent.ACTION_UP, x, y)
+    }
+
+    /** Finger auf die Insel legen und schrittweise nach unten ziehen (ohne loszulassen). */
+    private fun pullDown(dist: Float, steps: Int = 6, x: Float = host.w / 2f, perStep: () -> Unit = { idle(16) }) {
+        scene(0.25f)
+        val y = top + idleH / 2f
+        touch(MotionEvent.ACTION_DOWN, x, y)
+        for (i in 1..steps) {
+            perStep()
+            touch(MotionEvent.ACTION_MOVE, x, y + dist * i / steps)
+        }
+    }
+
+    private fun lift(dist: Float, x: Float = host.w / 2f) {
+        touch(MotionEvent.ACTION_UP, x, top + idleH / 2f + dist)
     }
 
     private fun swipeUp() {
@@ -245,40 +260,89 @@ class IslandRenderTest {
         idle(6000)
         assertEquals(IslandView.Shape.COMPACT, view.shape)
 
-        view.onLivesChanged(listOf(timer())); idle(1500); shot("05-timer")
-        tapIsland(); idle(1500); shot("06-timer-ausgeklappt")
+        // Musik läuft weiter, Timer kommt dazu → gestapelt (Timer vorne, Musik als Blase).
+        view.onLivesChanged(listOf(timer())); idle(1500); shot("05-gestapelt")
+        val stack = view.content as Content.Stack
+        assertEquals(2, stack.items.size)
+        assertTrue(stack.main is Content.Live)
+        // Runterziehen: Insel folgt dem Finger …
+        pullDown(170f); idle(400); shot("06-runterziehen")
+        assertEquals(IslandView.Shape.COMPACT, view.shape)
+        // … und klappt beim Loslassen auf, mit beiden Aktivitäten untereinander.
+        lift(170f); idle(1500); shot("07-gestapelt-ausgeklappt")
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        assertEquals(2, (view.content as Content.Stack).items.size)
+        assertEquals(0, host.shadeOpened)
+        swipeUp(); idle(1500)
+        assertEquals(IslandView.Shape.COMPACT, view.shape)
+
+        // Nur ein kurzes Stück ziehen → springt zurück.
+        pullDown(50f, steps = 3); lift(50f); idle(1500)
+        assertEquals(IslandView.Shape.COMPACT, view.shape)
+        view.onMediaChanged(null)
+        idle(1500); shot("08-timer")
+        tapIsland(); idle(1500); shot("09-timer-ausgeklappt")
         swipeUp(); idle(1500)
 
-        view.onLivesChanged(listOf(incomingCall())); idle(1500); shot("07-anruf")
-        tapIsland(); idle(1500); shot("08-anruf-ausgeklappt")
+        view.onMediaChanged(media())
+        view.onLivesChanged(listOf(incomingCall())); idle(1500); shot("10-anruf")
+        tapIsland(); idle(1500); shot("11-anruf-ausgeklappt")
         swipeUp(); idle(1500)
 
         view.onLivesChanged(listOf(live(LiveKind.PROGRESS, "dl", "Urlaubsfotos.zip", "Wird heruntergeladen …",
             NotifListener.BLUE, false, progress = 64, max = 100, prio = 50)))
         view.onMediaChanged(null)
-        idle(1500); shot("09-download")
+        idle(1500); shot("12-download")
 
         view.onLivesChanged(emptyList())
-        view.onTransient(Content.Charging(87)); idle(1200); shot("10-laden")
+        view.onTransient(Content.Charging(87)); idle(1200); shot("13-laden")
         idle(4000)
-        view.onTransient(Content.Ringer(AudioManager.RINGER_MODE_SILENT)); idle(1200); shot("11-lautlos")
+        view.onTransient(Content.Ringer(AudioManager.RINGER_MODE_SILENT)); idle(1200); shot("14-lautlos")
         idle(4000)
         assertEquals(IslandView.Shape.IDLE, view.shape)
         assertTrue(!host.touchable)
     }
 
     @Test
-    fun swipeDownOpensShade() {
+    fun pullDownOnIslandOpensIt() {
         setup()
         view.onMediaChanged(media()); idle(1500)
-        scene(0.25f)
-        val x = host.w / 2f
-        touch(MotionEvent.ACTION_DOWN, x, top + 20f)
-        idle(16); touch(MotionEvent.ACTION_MOVE, x, top + 60f)
-        idle(16); touch(MotionEvent.ACTION_MOVE, x, top + 140f)
-        touch(MotionEvent.ACTION_UP, x, top + 140f)
+        pullDown(180f); lift(180f); idle(1500)
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        assertEquals(0, host.shadeOpened)
+    }
+
+    @Test
+    fun quickFlickOpensIsland() {
+        setup()
+        view.onMediaChanged(media()); idle(1500)
+        // Kurzer, schneller Wisch: wenig Weg, aber hohe Geschwindigkeit.
+        pullDown(60f, steps = 3, perStep = { idle(8) }); lift(60f); idle(1500)
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+    }
+
+    @Test
+    fun swipeBesideIslandOpensShade() {
+        setup()
+        view.onMediaChanged(media()); idle(1500)
+        // Ganz am Rand des Fensters (neben der Insel) runterwischen.
+        pullDown(140f, steps = 2, x = 2f); lift(140f, x = 2f)
         assertEquals(1, host.shadeOpened)
         assertEquals(IslandView.Shape.COMPACT, view.shape)
+    }
+
+    @Test
+    fun transparencySetting() {
+        setup()
+        view.onMediaChanged(media())
+        view.onLivesChanged(listOf(timer()))
+        for (pct in listOf(0, 60)) {
+            Prefs(app).put(Prefs.TRANSPARENCY, pct)
+            view.onPrefsChanged()
+            idle(1500)
+            shot("15-transparenz-$pct")
+        }
+        Prefs(app).put(Prefs.TRANSPARENCY, 35)
     }
 
     @Test
@@ -298,17 +362,27 @@ class IslandRenderTest {
                 t += FRAME_MS
             }
         }
-        rec(900)
-        view.onMediaChanged(media()); rec(1300)
-        tapIsland(); rec(2200)
-        swipeUp(); rec(1100)
-        view.onNotice(notice()); rec(2600)
-        swipeUp(); rec(1100)
-        view.onTransient(Content.Charging(87)); rec(1800)
+        fun frame() {
+            val bmp = scene(0.5f)
+            FileOutputStream(File(dir, "f%04d.png".format(i++))).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        rec(800)
+        view.onMediaChanged(media()); rec(1200)
+        // Timer kommt dazu → Musik wandert in die Blase daneben
+        view.onLivesChanged(listOf(timer())); rec(1500)
+        // Langsam runterziehen und loslassen
+        pullDown(200f, steps = 18) { idle(FRAME_MS); frame() }
+        rec(160)
+        lift(200f); rec(2000)
+        swipeUp(); rec(1300)
+        view.onNotice(notice()); rec(2400)
+        swipeUp(); rec(1000)
+        view.onLivesChanged(emptyList()); view.onMediaChanged(null); rec(900)
+        view.onTransient(Content.Charging(87)); rec(1600)
         view.onLivesChanged(listOf(incomingCall())); rec(1200)
-        tapIsland(); rec(2000)
-        swipeUp(); rec(700)
-        view.onLivesChanged(emptyList()); rec(1200)
+        tapIsland(); rec(1800)
+        swipeUp(); rec(600)
+        view.onLivesChanged(emptyList()); rec(1000)
     }
 
     @Test

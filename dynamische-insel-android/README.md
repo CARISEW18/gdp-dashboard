@@ -1,7 +1,12 @@
 # Dynamische Insel für das Galaxy S26 Ultra
 
 Eine Android-App, die eine iPhone-ähnliche **Dynamische Insel** um die Frontkamera legt.
-Die schwarze Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
+Die Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
+
+**Neu in 1.2:**
+- **Glas-Look:** Die Insel ist halbtransparent, mit leichtem Glanz und feinem Rand. Die Transparenz lässt sich von 0 % (schwarz wie beim iPhone) bis 80 % einstellen.
+- **Runterziehen zum Öffnen:** Die Insel folgt dem Finger und klappt beim Loslassen auf. Ein kurzer, schneller Wisch reicht auch.
+- **Stapeln:** Laufen mehrere Aktivitäten gleichzeitig (z. B. Timer und Musik), zeigt die Insel die wichtigste. Die zweite erscheint als kleine runde Blase daneben. Aufgeklappt stehen bis zu drei Aktivitäten untereinander.
 
 ![Animation](screenshots/insel-animation.gif)
 
@@ -19,8 +24,11 @@ Die schwarze Pille wächst, schrumpft und federt, je nachdem, was gerade passier
 | ⬇️ Downloads | Fortschrittsring | Fortschrittsbalken + Prozent |
 | 🔋 Laden | Akku mit Blitz + Prozent (ca. 3 s) | – |
 | 🔕 Ton-Modus | Lautlos / Vibrieren / Ton an (ca. 3 s) | – |
+| 🗂 Mehrere gleichzeitig | wichtigste in der Insel, zweite als Blase daneben | alle untereinander: die wichtigste groß, weitere als Zeile (Musik mit ⏯) |
 
-**Gesten:** Antippen klappt die Insel auf · nach oben wischen klappt sie zu · nach unten wischen öffnet die Benachrichtigungsleiste · außerhalb tippen schließt.
+Reihenfolge im Stapel: eingehender Anruf > laufender Anruf > Timer/Stoppuhr > Navigation > Musik (läuft) > Download > Musik (pausiert).
+
+**Gesten:** Antippen oder **nach unten ziehen** klappt die Insel auf · nach oben wischen klappt sie zu · **neben** der Insel nach unten wischen öffnet die Benachrichtigungsleiste · außerhalb tippen schließt.
 
 Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Daten verschickt. Auf dem Sperrbildschirm zeigt sie nur „Neue Benachrichtigung“ statt des Inhalts.
 
@@ -36,9 +44,11 @@ Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Date
    - **2 · Bedienungshilfe → Öffnen** → *Installierte Apps* → *Dynamische Insel* → einschalten.
 4. **Schalter ausgegraut / „Eingeschränkte Einstellung“?** Android schützt diese Rechte bei Apps, die nicht aus dem Play Store kommen:
    Einstellungen → Apps → Dynamische Insel → oben rechts **⋮** → **„Eingeschränkte Einstellungen zulassen“** → dann Schritt 1 und 2 nochmal.
-5. Fertig: Die Insel erscheint um die Kamera. Unter **Ausprobieren** gibt es Test-Knöpfe (Nachricht, Timer, Laden).
+5. Fertig: Die Insel erscheint um die Kamera. Unter **Ausprobieren** gibt es Test-Knöpfe (Nachricht, Timer, Laden und „Stapel: Timer + Download“).
+6. **Update von einer älteren Version:** Das neue APK einfach drüber installieren. Einstellungen und Rechte bleiben erhalten.
 
 ### Tipps
+- **Transparenz** stellst du unter *Aussehen & Position* ein (Standard 35 %). Ab etwa 25 % bekommt die Schrift einen weichen Schatten, damit sie auf hellen Hintergründen lesbar bleibt. Ausgeklappt wird die Insel automatisch etwas dunkler, damit die Statusleiste nicht durchscheint.
 - **Position/Größe** passt du mit den Schiebereglern an, bis die Pille genau um dein Kameraloch sitzt. „Position zurücksetzen“ stellt alles auf Standard.
 - Unter den Reglern stehen **Messwerte** (Bildschirmgröße, erkannte Kamera-Position, gemessene Fensterposition). Sitzt die Insel falsch, hilft ein Screenshot davon bei der Fehlersuche.
 - Seit Version 1.1 erkennt die App, wenn das Handy die Kameraposition in der vollen Panel-Auflösung (QHD+) meldet, obwohl der Bildschirm auf FHD+ läuft – vorher saß die Insel dann seitlich neben der Kamera.
@@ -55,7 +65,7 @@ Datenschutz: Die App hat **keine Internet-Berechtigung**, also werden keine Date
 |---|---|
 | `IslandService.kt` | Bedienungshilfe-Dienst. Nur er darf ein Overlay (`TYPE_ACCESSIBILITY_OVERLAY`) **über** die Statusleiste legen. Findet das Kameraloch über `Display.getCutout()`, passt das Fenster an, blendet sich bei Querformat / offener Benachrichtigungsleiste aus, meldet Laden und Ton-Modus. |
 | `NotifListener.kt` | `NotificationListenerService`: erkennt Live-Aktivitäten (Anruf, Chronometer, Fortschritt, Android-16-Live-Updates), neue Benachrichtigungen und über `MediaSessionManager` die laufende Musik (inkl. Akzentfarbe aus dem Cover). |
-| `IslandView.kt` | Zeichnet alles selbst per Canvas, morpht mit Feder-Physik (`Spring.kt`) zwischen Ruhe → Kompakt → Ausgeklappt, blendet Inhalte über, verarbeitet Gesten. Das Overlay-Fenster ist immer nur so groß wie die Insel, damit der Rest des Bildschirms bedienbar bleibt. |
+| `IslandView.kt` | Zeichnet alles selbst per Canvas (Glas-Look, Stapel-Blase), morpht mit Feder-Physik (`Spring.kt`) zwischen Ruhe → Kompakt → Ausgeklappt, blendet Inhalte über, verarbeitet Gesten (Runterziehen folgt dem Finger, `VelocityTracker` für schnelle Wische). Das Overlay-Fenster ist immer nur so groß wie die Insel, damit der Rest des Bildschirms bedienbar bleibt. |
 | `MainActivity.kt` | Einrichtung, Schieberegler, Schalter, Test-Knöpfe. |
 
 Keine Bibliotheken außer dem Android-SDK → APK ist ~100 KB groß.

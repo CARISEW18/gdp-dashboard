@@ -95,6 +95,11 @@ sealed interface Content {
     class Ringer(val mode: Int) : Content
     class Notice(val n: NoticeInfo) : Content
 
+    /** Mehrere gleichzeitige Aktivitäten (z. B. Musik + Timer), wichtigste zuerst. */
+    class Stack(val items: List<Content>) : Content {
+        val main: Content get() = items.first()
+    }
+
     /** Gleicher "Platz" → kein Überblenden, nur Aktualisieren. */
     fun sameSlot(o: Content): Boolean = when (this) {
         is Idle -> o is Idle
@@ -103,5 +108,6 @@ sealed interface Content {
         is Charging -> o is Charging
         is Ringer -> o is Ringer
         is Notice -> o is Notice && o.n.key == n.key
+        is Stack -> o is Stack && o.main.sameSlot(main)
     }
 }

@@ -80,7 +80,7 @@
         </LinearLayout>
 
         <!-- ============ Aussehen ============ -->
-        <TextView style="@style/CardTitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Größe &amp; Position" />
+        <TextView style="@style/CardTitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Aussehen &amp; Position" />
 
         <LinearLayout android:id="@+id/cardLook" style="@style/Card" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingTop="12dp" android:paddingBottom="12dp" />
 
@@ -99,13 +99,15 @@
 
         <LinearLayout style="@style/Card" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingTop="14dp" android:paddingBottom="14dp">
 
-            <TextView style="@style/Hint" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingBottom="12dp" android:text="Tippen auf die kleine Insel klappt sie auf, nach oben wischen klappt sie zu, nach unten wischen öffnet die Benachrichtigungsleiste." />
+            <TextView style="@style/Hint" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingBottom="12dp" android:text="Antippen oder nach unten ziehen klappt die Insel auf, nach oben wischen klappt sie zu. Laufen mehrere Aktivitäten (z. B. Musik und Timer), erscheint die zweite als kleine Blase daneben. Neben der Insel nach unten wischen öffnet die Benachrichtigungsleiste." />
 
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
                 <Button android:id="@+id/testNotice" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Nachricht" android:textAllCaps="false" android:textColor="#FFFFFF" />
                 <Button android:id="@+id/testTimer" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Timer" android:textAllCaps="false" android:textColor="#FFFFFF" />
                 <Button android:id="@+id/testCharge" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Laden" android:textAllCaps="false" android:textColor="#FFFFFF" />
             </LinearLayout>
+
+            <Button android:id="@+id/testStack" android:layout_width="match_parent" android:layout_height="40dp" android:layout_marginTop="12dp" android:background="@drawable/btn" android:text="Stapel: Timer + Download" android:textAllCaps="false" android:textColor="#FFFFFF" />
         </LinearLayout>
 
         <TextView

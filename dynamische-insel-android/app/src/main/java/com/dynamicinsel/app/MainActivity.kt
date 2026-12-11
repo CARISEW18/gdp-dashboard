@@ -45,6 +45,7 @@ class MainActivity : Activity() {
         }
 
         val look = findViewById<LinearLayout>(R.id.cardLook)
+        addSlider(look, "Transparenz", Prefs.TRANSPARENCY, 35, 0, 80, "%")
         addSlider(look, "Breite", Prefs.WIDTH, 96, 50, 200, "dp")
         addSlider(look, "Höhe", Prefs.HEIGHT, 32, 20, 50, "dp")
         addSlider(look, "Nach oben / unten", Prefs.OFFSET_Y, 0, -30, 60, "dp")
@@ -87,6 +88,7 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.testNotice).setOnClickListener { testNotice() }
         findViewById<Button>(R.id.testTimer).setOnClickListener { testTimer() }
         findViewById<Button>(R.id.testCharge).setOnClickListener { testCharging() }
+        findViewById<Button>(R.id.testStack).setOnClickListener { testStack() }
     }
 
     override fun onResume() {
@@ -258,7 +260,7 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun testTimer() {
+    private fun testTimer(toast: Boolean = true) {
         if (!requireIsland()) return
         val key = "test:timer"
         val end = System.currentTimeMillis() + 60_000L
@@ -288,7 +290,46 @@ class MainActivity : Activity() {
         )
         handler.removeCallbacksAndMessages(key)
         handler.postAtTime({ IslandHub.removeLive(key) }, key, android.os.SystemClock.uptimeMillis() + 60_000L)
-        Toast.makeText(this, "Tippe auf die Insel, um sie aufzuklappen", Toast.LENGTH_SHORT).show()
+        if (toast) Toast.makeText(this, "Tippe auf die Insel, um sie aufzuklappen", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Timer und Download gleichzeitig → zeigt das Stapeln (zweite Aktivität als Blase). */
+    private fun testStack() {
+        if (!requireIsland()) return
+        testTimer(toast = false)
+        val key = "test:download"
+        handler.removeCallbacksAndMessages(key)
+        fun post(pct: Int) {
+            IslandHub.putLive(
+                LiveInfo(
+                    key = key,
+                    pkg = packageName,
+                    kind = LiveKind.PROGRESS,
+                    appLabel = "Dateien",
+                    appIcon = getDrawable(R.mipmap.ic_launcher),
+                    smallIcon = getDrawable(R.drawable.ic_next),
+                    bigIcon = null,
+                    title = "Urlaubsfotos.zip",
+                    text = "Wird heruntergeladen …",
+                    shortText = null,
+                    color = NotifListener.BLUE,
+                    chrono = false,
+                    chronoBase = 0,
+                    countDown = false,
+                    progress = pct,
+                    progressMax = 100,
+                    indeterminate = false,
+                    actions = emptyList(),
+                    contentIntent = null,
+                    priority = 50,
+                )
+            )
+            val next = android.os.SystemClock.uptimeMillis() + 400L
+            if (pct < 100) handler.postAtTime({ post(pct + 1) }, key, next)
+            else handler.postAtTime({ IslandHub.removeLive(key) }, key, next + 1500L)
+        }
+        post(0)
+        Toast.makeText(this, "Insel nach unten ziehen, um beide zu sehen", Toast.LENGTH_SHORT).show()
     }
 
     private fun testCharging() {

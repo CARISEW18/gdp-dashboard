@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -28,6 +29,7 @@ import android.util.Log
 import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
@@ -70,7 +72,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val sR = Spring(idleH * 0.3f, epsilon = 0.25f)
     private val sA = Spring(0f, stiffness = 220f, dampingRatio = 1f, epsilon = 0.003f)
     private val sPress = Spring(1f, stiffness = 700f, dampingRatio = 0.55f, epsilon = 0.0008f)
-    private val springs = arrayOf(sW, sH, sR, sA, sPress)
+    /** 0 = keine zweite Blase, 1 = Blase voll sichtbar (gestapelte Aktivität). */
+    private val sBub = Spring(0f, stiffness = 320f, dampingRatio = 0.68f, epsilon = 0.002f)
+    private val springs = arrayOf(sW, sH, sR, sA, sPress, sBub)
 
     // ---------------------------------------------------------------- Zustand
     var shape = Shape.HIDDEN
@@ -84,6 +88,21 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private var userExpanded = false
     private var suppressed = false
     private var screenOn = true
+    private var bubbleContent: Content? = null
+    private var opacity = 1f
+
+    // Runterziehen zum Öffnen
+    private var dragging = false
+    private var dragProgress = 0f
+    private var dragW0 = 0f
+    private var dragW1 = 0f
+    private var dragH0 = 0f
+    private var dragH1 = 0f
+    private var velocity: VelocityTracker? = null
+    /** Aufgeklappter Stapel, der beim Runterziehen schon durchscheint. */
+    private var dragPreview: Content.Stack? = null
+    private var previewAlpha = 0f
+    private var carryAlpha = 0f
 
     private class Snapshot(val content: Content, val shape: Shape, val alpha: Float)
 
@@ -101,6 +120,10 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val tmp = RectF()
     private val clipPath = Path()
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Color.WHITE }
+    private val bubbleRect = RectF()
+    private val glassRect = RectF()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -122,6 +145,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val compactPaint = tp(14.5f, semibold, Color.WHITE, tnum = true)
     private val bigPaint = tp(30f, light, Color.WHITE, tnum = true)
     private val buttonPaint = tp(14f, semibold, Color.WHITE)
+    private val rowValuePaint = tp(19f, regular, Color.WHITE, tnum = true)
 
     private fun glyph(id: Int): Drawable = context.getDrawable(id)!!.mutate()
     private val icPlay = glyph(R.drawable.ic_play)
@@ -141,13 +165,16 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val hitNext = RectF()
     private val hitProgress = RectF()
     private val hitHeader = RectF()
+    private val hitRowPlay = RectF()
     private val actionHits = ArrayList<Pair<RectF, ActionInfo>>()
+    private val sectionHits = ArrayList<Pair<RectF, Content>>()
 
     // Text-Layout-Cache für ausgeklappte Hinweise
     private var bodyLayoutKey: Any? = null
     private var bodyLayout: StaticLayout? = null
 
     init {
+        loadLook()
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         setOnApplyWindowInsetsListener { _, insets ->
             host.onStatusBarVisibility(insets.isVisible(WindowInsets.Type.statusBars()))
@@ -164,6 +191,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         idleW = width
         idleH = height
         bodyLayoutKey = null
+        loadLook()
         if (!geometrySet) {
             geometrySet = true
             sW.snap(idleH * 0.6f); sH.snap(idleH * 0.6f); sR.snap(idleH * 0.3f)
@@ -194,7 +222,20 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         refresh()
     }
 
-    fun onPrefsChanged() = refresh()
+    fun onPrefsChanged() {
+        loadLook()
+        invalidate()
+        refresh()
+    }
+
+    private fun loadLook() {
+        opacity = 1f - prefs.transparencyPct.coerceIn(0, 90) / 100f
+        // Bei starker Transparenz bekommt Schrift einen weichen Schatten, damit sie lesbar bleibt.
+        val shadow = opacity < 0.75f
+        for (p in arrayOf(titlePaint, bodyPaint, smallPaint, compactPaint, bigPaint, rowValuePaint)) {
+            if (shadow) p.setShadowLayer(dp(3f), 0f, dp(0.5f), 0x99000000.toInt()) else p.clearShadowLayer()
+        }
+    }
 
     // ================================================================ IslandHub.Listener
 
@@ -235,47 +276,58 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     // ================================================================ Zustandsmaschine
 
-    private fun primary(): Content? {
-        val live = if (prefs.showLive) lives.maxByOrNull { it.priority } else null
+    /** Alle laufenden Aktivitäten, wichtigste zuerst (Anruf > Timer > Musik > Download …). */
+    private fun activities(): List<Content> {
+        val list = ArrayList<Pair<Int, Content>>()
+        if (prefs.showLive) for (l in lives) list += l.priority to Content.Live(l)
         val m = if (prefs.showMedia) media else null
-        val mPrio = when {
-            m == null -> -1
-            m.playing -> 60
-            else -> 40
-        }
-        return when {
-            live != null && live.priority >= mPrio -> Content.Live(live)
-            m != null -> Content.Media(m)
-            else -> null
-        }
+        if (m != null) list += (if (m.playing) 60 else 40) to Content.Media(m)
+        return list.sortedByDescending { it.first }.map { it.second }
     }
 
     private fun refresh() {
         if (!geometrySet) return
-        val prim = primary()
-        if (userExpanded && prim == null) userExpanded = false
+        if (dragging) return // wird nach dem Loslassen nachgeholt
+        val acts = activities()
+        if (userExpanded && acts.isEmpty()) userExpanded = false
         val n = notice
         val t = transientContent
         val (s, c) = when {
             suppressed || !screenOn -> Shape.HIDDEN to Content.Idle
             n != null -> Shape.EXPANDED to Content.Notice(n)
-            userExpanded && prim != null -> Shape.EXPANDED to prim
+            userExpanded -> Shape.EXPANDED to Content.Stack(acts.take(MAX_STACK))
             t != null -> Shape.COMPACT to t
-            prim != null -> Shape.COMPACT to prim
+            acts.isNotEmpty() -> Shape.COMPACT to Content.Stack(acts)
             prefs.showIdle -> Shape.IDLE to Content.Idle
             else -> Shape.HIDDEN to Content.Idle
         }
         applyState(s, c)
     }
 
+    private fun sameFor(s: Shape, a: Content, b: Content): Boolean {
+        if (a is Content.Stack && b is Content.Stack) {
+            return if (s == Shape.EXPANDED) a.items.size == b.items.size && a.items.indices.all { a.items[it].sameSlot(b.items[it]) }
+            else a.main.sameSlot(b.main)
+        }
+        return a.sameSlot(b)
+    }
+
     private fun applyState(s: Shape, c: Content) {
-        val changed = s != shape || !c.sameSlot(content)
+        val changed = s != shape || !sameFor(s, c, content)
         if (changed) {
             val now = SystemClock.uptimeMillis()
             old = Snapshot(content, shape, currentContentAlpha(now))
             transitionStart = now
             bodyLayoutKey = null
+            if (s == Shape.EXPANDED && carryAlpha > 0f) {
+                // Nach dem Runterziehen: Inhalt ist schon sichtbar, nahtlos weiter einblenden.
+                val t = 1f - kotlin.math.sqrt(1f - carryAlpha.coerceIn(0f, 0.999f))
+                transitionStart = now - FADE_IN_DELAY - (t * FADE_IN_MS).toLong()
+                old = null
+            }
         }
+        carryAlpha = 0f
+        if (s != Shape.COMPACT) dragPreview = null
         val growing = s == Shape.EXPANDED || (s == Shape.COMPACT && shape != Shape.EXPANDED)
         shape = s
         content = c
@@ -290,6 +342,11 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         sH.target = h
         sR.target = if (s == Shape.EXPANDED) min(dp(34), h / 2f) else h / 2f
         sA.target = if (s == Shape.HIDDEN) 0f else 1f
+
+        // Zweite Aktivität als eigene kleine Blase neben der Insel (gestapelt).
+        val second = if (s == Shape.COMPACT && c is Content.Stack && c.items.size > 1) c.items[1] else null
+        if (second != null) bubbleContent = second
+        sBub.target = if (second != null) 1f else 0f
 
         syncWindow(final = false)
         startFrames()
@@ -335,12 +392,15 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private fun targetHeight(s: Shape, c: Content): Float = when (s) {
         Shape.HIDDEN -> idleH * 0.6f
         Shape.IDLE, Shape.COMPACT -> idleH
-        Shape.EXPANDED -> when (c) {
-            is Content.Media -> dp(164)
-            is Content.Notice -> noticeHeight(c.n)
-            is Content.Live -> liveHeight(c.l)
-            else -> idleH
-        }
+        Shape.EXPANDED -> sectionHeight(c)
+    }
+
+    private fun sectionHeight(c: Content): Float = when (c) {
+        is Content.Media -> dp(164)
+        is Content.Notice -> noticeHeight(c.n)
+        is Content.Live -> liveHeight(c.l)
+        is Content.Stack -> sectionHeight(c.main) + (c.items.size - 1) * dp(ROW_DP)
+        else -> idleH
     }
 
     /** Freier Platz in der Mitte (über der Kamera) in der kompakten Ansicht. */
@@ -349,6 +409,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private fun compactSlot(c: Content): Float {
         val icon = idleH + dp(4)
         return when (c) {
+            is Content.Stack -> compactSlot(c.main)
             is Content.Media -> icon
             is Content.Live -> {
                 val l = c.l
@@ -396,10 +457,16 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     // ================================================================ Fenster
 
     private fun syncWindow(final: Boolean) {
+        if (dragging) {
+            host.requestWindow(ceil(dragW1 + 2 * dp(12)).toInt(), ceil(islandTop + dragH1 + dp(44)).toInt(), true)
+            return
+        }
         val pad = if (final && shape != Shape.EXPANDED) dp(5) else dp(12)
         val w = if (final) sW.target else max(sW.value, sW.target)
         val h = if (final) sH.target else max(sH.value, sH.target)
-        val ww = ceil(w + 2 * pad).toInt().coerceAtLeast(2)
+        val bub = if (final) sBub.target else max(sBub.value, sBub.target)
+        val extra = if (bub > 0.01f) 2f * (BUBBLE_GAP_DP * density + idleH) else 0f
+        val ww = ceil(w + extra + 2 * pad).toInt().coerceAtLeast(2)
         val wh = ceil(islandTop + h + pad).toInt().coerceAtLeast(2)
         val touchable = !suppressed && (shape == Shape.COMPACT || shape == Shape.EXPANDED)
         host.requestWindow(ww, wh, touchable)
@@ -439,7 +506,8 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private var tickScheduled = false
     private val tick = Runnable {
         tickScheduled = false
-        if (shape == Shape.COMPACT && content is Content.Live && (content as Content.Live).l.chrono) {
+        val main = (content as? Content.Stack)?.main
+        if (!dragging && shape == Shape.COMPACT && main is Content.Live && main.l.chrono) {
             // Breite folgt der Uhr (9:59 → 10:00)
             val w = targetWidth(shape, content)
             if (abs(w - sW.target) > 0.5f) { sW.target = w; syncWindow(false); startFrames() }
@@ -450,16 +518,20 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     private fun tickInterval(): Long {
         if (!screenOn || shape == Shape.HIDDEN || shape == Shape.IDLE) return -1
-        return when (val c = content) {
-            is Content.Media -> if (c.m.playing) 50 else if (shape == Shape.EXPANDED) 500 else -1
-            is Content.Live -> when {
-                c.l.kind == LiveKind.CALL_INCOMING -> 50
-                c.l.chrono -> 250
-                c.l.indeterminate -> 50
-                else -> -1
-            }
+        return tickFor(content, shape == Shape.EXPANDED)
+    }
+
+    private fun tickFor(c: Content, expanded: Boolean): Long = when (c) {
+        is Content.Media -> if (c.m.playing) 50 else if (expanded) 500 else -1
+        is Content.Live -> when {
+            c.l.kind == LiveKind.CALL_INCOMING -> 50
+            c.l.chrono -> 250
+            c.l.indeterminate -> 50
             else -> -1
         }
+        is Content.Stack -> (if (expanded) c.items else listOf(c.main))
+            .map { tickFor(it, expanded) }.filter { it > 0 }.minOrNull() ?: -1
+        else -> -1
     }
 
     private fun scheduleTick() {
@@ -489,8 +561,10 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         islandRect.set(cx - w / 2f, islandTop, cx + w / 2f, islandTop + h)
         val r = min(sR.value, min(w, h) / 2f)
 
-        bgPaint.alpha = (255 * alpha).toInt()
-        canvas.drawRoundRect(islandRect, r, r, bgPaint)
+        // Aufgeklappt etwas deckender, damit die Statusleiste nicht durchscheint.
+        val open = 1f - compactFade()
+        drawGlass(canvas, islandRect, r, alpha, opacity + (1f - opacity) * 0.4f * open)
+        drawBubble(canvas, alpha)
 
         val now = SystemClock.uptimeMillis()
         val elapsed = (now - transitionStart).toFloat()
@@ -503,10 +577,12 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 val f = ((sH.value - newH) / (oldH - newH)).coerceIn(0f, 1f)
                 a *= f * f * f
             }
+            if (o.shape == Shape.COMPACT) a *= compactFade()
             a
         } ?: 0f
-        val newAlpha = currentContentAlpha(now)
-        if (oldAlpha <= 0f && newAlpha <= 0f) return
+        var newAlpha = currentContentAlpha(now)
+        if (shape == Shape.COMPACT) newAlpha *= compactFade()
+        if (oldAlpha <= 0f && newAlpha <= 0f && dragPreview == null) return
 
         canvas.save()
         clipPath.reset()
@@ -514,7 +590,18 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         canvas.clipPath(clipPath)
         old?.let { if (oldAlpha > 0.01f) layer(canvas, it.content, it.shape, oldAlpha * alpha, record = false) }
         if (newAlpha > 0.01f) layer(canvas, content, shape, newAlpha * alpha, record = true)
+        dragPreview?.let { p ->
+            previewAlpha = previewFade()
+            if (previewAlpha > 0.01f) layer(canvas, p, Shape.EXPANDED, previewAlpha * alpha, record = false)
+            else if (!dragging) dragPreview = null
+        }
         canvas.restore()
+    }
+
+    private fun previewFade(): Float {
+        val span = max(1f, dragH1 - idleH)
+        val f = (((sH.value - idleH) / span - 0.3f) / 0.55f).coerceIn(0f, 1f)
+        return f * f
     }
 
     private fun layer(canvas: Canvas, c: Content, s: Shape, a: Float, record: Boolean) {
@@ -525,11 +612,64 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         cr.set(cx - w / 2f, islandTop, cx + w / 2f, islandTop + h)
         val save = canvas.saveLayerAlpha(islandRect, (a * 255).toInt())
         if (record) {
-            actionHits.clear(); hitPrev.setEmpty(); hitPlay.setEmpty(); hitNext.setEmpty()
-            hitProgress.setEmpty(); hitHeader.setEmpty()
+            actionHits.clear(); sectionHits.clear(); hitPrev.setEmpty(); hitPlay.setEmpty(); hitNext.setEmpty()
+            hitProgress.setEmpty(); hitHeader.setEmpty(); hitRowPlay.setEmpty()
         }
         if (s == Shape.COMPACT) drawCompact(canvas, c, cr) else drawExpanded(canvas, c, cr, record)
         canvas.restoreToCount(save)
+    }
+
+    /** Kompakter Inhalt blendet aus, sobald die Insel (z. B. beim Runterziehen) höher wird. */
+    private fun compactFade() = 1f - ((sH.value - idleH) / dp(44)).coerceIn(0f, 1f)
+
+    /** Glas-Look: (teil)transparentes Schwarz, leichter Glanz oben, feiner heller Rand. */
+    private fun drawGlass(cv: Canvas, rect: RectF, r: Float, alpha: Float, fillOpacity: Float = opacity) {
+        bgPaint.alpha = (255 * alpha * fillOpacity).toInt()
+        cv.drawRoundRect(rect, r, r, bgPaint)
+        if (fillOpacity < 0.98f) {
+            val glow = (255 * alpha * 0.11f).toInt()
+            sheenPaint.shader = LinearGradient(
+                0f, rect.top, 0f, rect.top + min(rect.height(), dp(80)),
+                Color.argb(glow, 255, 255, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP,
+            )
+            cv.drawRoundRect(rect, r, r, sheenPaint)
+            sheenPaint.shader = null
+            rimPaint.strokeWidth = dp(1f)
+            rimPaint.alpha = (255 * alpha * 0.18f).toInt()
+            val inset = rimPaint.strokeWidth / 2f
+            glassRect.set(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
+            cv.drawRoundRect(glassRect, r - inset, r - inset, rimPaint)
+        }
+    }
+
+    /** Kleine runde Blase rechts neben der Insel für die zweite gestapelte Aktivität. */
+    private fun drawBubble(cv: Canvas, alpha: Float) {
+        val b = sBub.value
+        val bc = bubbleContent
+        if (b <= 0.01f || bc == null) {
+            bubbleRect.setEmpty()
+            return
+        }
+        val k = min(b, 1f)
+        val size = idleH * (0.5f + 0.5f * k)
+        val gap = BUBBLE_GAP_DP * density
+        val cy = islandTop + idleH / 2f
+        val cx = islandRect.right - size / 2f + (gap + size) * b
+        bubbleRect.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
+        val a = alpha * k
+        drawGlass(cv, bubbleRect, size / 2f, a)
+        val save = cv.saveLayerAlpha(bubbleRect, (255 * a * compactFade()).toInt())
+        val icon = size - dp(10)
+        when (bc) {
+            is Content.Media -> drawArt(cv, bc.m, cx - icon / 2f, cy - icon / 2f, icon, icon / 2f)
+            is Content.Live -> when (bc.l.kind) {
+                LiveKind.CALL, LiveKind.CALL_INCOMING -> drawGlyph(cv, icPhone, cx, cy, icon * 0.72f, GREEN)
+                LiveKind.PROGRESS -> drawRing(cv, cx, cy, icon * 0.36f, bc.l)
+                else -> drawSmallIcon(cv, bc.l, cx, cy, icon * 0.78f)
+            }
+            else -> {}
+        }
+        cv.restoreToCount(save)
     }
 
     // ---------------------------------------------------------------- Kompakt
@@ -541,6 +681,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         val lcx = r.left + h / 2f + dp(3)
         val rcx = r.right - h / 2f - dp(3)
         when (c) {
+            is Content.Stack -> drawCompact(cv, c.main, r)
             is Content.Media -> {
                 val m = c.m
                 drawArt(cv, m, lcx - icon / 2f, cy - icon / 2f, icon, dp(6))
@@ -620,11 +761,94 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     private fun drawExpanded(cv: Canvas, c: Content, r: RectF, record: Boolean) {
         when (c) {
+            is Content.Stack -> {
+                // Wichtigste Aktivität groß, weitere als schlanke Zeilen darunter.
+                var y = r.top
+                for ((i, item) in c.items.withIndex()) {
+                    val sec = RectF(r.left, y, r.right, y + if (i == 0) sectionHeight(item) else dp(ROW_DP))
+                    if (i == 0) drawExpanded(cv, item, sec, record) else drawRow(cv, item, sec, record)
+                    if (record) sectionHits.add(sec to item)
+                    if (i < c.items.lastIndex) {
+                        stroke.strokeWidth = dp(1f)
+                        stroke.color = 0x24FFFFFF
+                        cv.drawLine(r.left + dp(20), sec.bottom, r.right - dp(20), sec.bottom, stroke)
+                    }
+                    y = sec.bottom
+                }
+            }
             is Content.Notice -> drawNotice(cv, c.n, r)
             is Content.Media -> drawMediaExpanded(cv, c.m, r, record)
             is Content.Live -> drawLiveExpanded(cv, c.l, r, record)
             else -> drawCompact(cv, c, r)
         }
+    }
+
+    /** Schlanke Zeile für weitere gestapelte Aktivitäten. */
+    private fun drawRow(cv: Canvas, c: Content, r: RectF, record: Boolean) {
+        val pad = dp(18)
+        val iconS = dp(36)
+        val ix = r.left + pad
+        val cy = r.centerY() - dp(3)
+        val iconCx = ix + iconS / 2f
+        var right = r.right - pad
+        val title: String
+        val sub: String
+        when (c) {
+            is Content.Media -> {
+                val m = c.m
+                drawArt(cv, m, ix, cy - iconS / 2f, iconS, dp(9))
+                val gs = dp(28)
+                drawGlyph(cv, if (m.playing) icPause else icPlay, right - gs / 2f, cy, gs, Color.WHITE)
+                if (record) hitRowPlay.set(right - gs - dp(10), r.top, r.right, r.bottom)
+                right -= gs + dp(12)
+                drawEqualizer(cv, right - dp(9), cy, dp(18), dp(16), m.accent, m.playing)
+                right -= dp(18) + dp(12)
+                title = m.title
+                sub = m.artist.ifBlank { m.appLabel }
+            }
+            is Content.Live -> {
+                val l = c.l
+                val isCall = l.kind == LiveKind.CALL || l.kind == LiveKind.CALL_INCOMING
+                when {
+                    isCall -> {
+                        fill.color = 0xFF2C2C2E.toInt()
+                        cv.drawCircle(iconCx, cy, iconS / 2f, fill)
+                        drawGlyph(cv, icPhone, iconCx, cy, iconS * 0.5f, GREEN)
+                    }
+                    l.kind == LiveKind.CHRONO -> {
+                        fill.color = 0xFF2C2C2E.toInt()
+                        cv.drawCircle(iconCx, cy, iconS / 2f, fill)
+                        drawSmallIcon(cv, l, iconCx, cy, iconS * 0.56f)
+                    }
+                    else -> drawIconDrawable(cv, l.appIcon, ix, cy - iconS / 2f, iconS, round = false)
+                }
+                val value = when {
+                    l.chrono -> chronoText(l)
+                    l.kind == LiveKind.PROGRESS && l.progressMax > 0 -> "${(100f * l.progress / l.progressMax).toInt()} %"
+                    l.kind == LiveKind.CALL_INCOMING -> "Anruf"
+                    else -> l.shortText ?: ""
+                }
+                if (l.kind == LiveKind.PROGRESS) {
+                    drawRing(cv, right - dp(11), cy, dp(10), l)
+                    right -= dp(22) + dp(10)
+                }
+                if (value.isNotEmpty()) {
+                    rowValuePaint.color = if (l.chrono || l.kind == LiveKind.PROGRESS) l.color else Color.WHITE
+                    rowValuePaint.textAlign = Paint.Align.RIGHT
+                    val v = ellipsize(value, rowValuePaint, dp(110))
+                    cv.drawText(v, right, baseline(rowValuePaint, cy), rowValuePaint)
+                    rowValuePaint.textAlign = Paint.Align.LEFT
+                    right -= rowValuePaint.measureText(v) + dp(12)
+                }
+                title = l.title
+                sub = if (isCall) l.text.ifBlank { "Anruf" } else l.text.ifBlank { l.appLabel }
+            }
+            else -> return
+        }
+        val tx = ix + iconS + dp(12)
+        val tw = right - tx
+        cv.drawText(ellipsize(title, titlePaint, tw), tx, cy - dp(2), titlePaint)
+        cv.drawText(ellipsize(sub, smallPaint, tw), tx, cy + dp(15), smallPaint)
     }
 
     private fun drawNotice(cv: Canvas, n: NoticeInfo, r: RectF) {
@@ -962,9 +1186,54 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private var consumed = false
     private var downOutside = false
     private val longPress = Runnable {
-        if (shape == Shape.COMPACT && (content is Content.Media || content is Content.Live)) {
+        if (shape == Shape.COMPACT && content is Content.Stack) {
             consumed = true
             expandUser()
+        }
+    }
+
+    private fun canPullOpen() = shape == Shape.COMPACT && content is Content.Stack
+
+    private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
+
+    private fun beginDrag() {
+        dragging = true
+        handler.removeCallbacks(longPress)
+        release()
+        val stack = Content.Stack(activities().take(MAX_STACK))
+        dragW0 = targetWidth(Shape.COMPACT, content)
+        dragH0 = idleH
+        dragW1 = targetWidth(Shape.EXPANDED, stack)
+        dragH1 = targetHeight(Shape.EXPANDED, stack)
+        for (sp in arrayOf(sW, sH, sR)) {
+            sp.stiffness = 1100f; sp.dampingRatio = 1f
+        }
+        sBub.target = 0f
+        dragPreview = stack
+        previewAlpha = 0f
+        syncWindow(final = false)
+    }
+
+    private fun updateDrag(dy: Float) {
+        val raw = (dy - touchSlop) / dp(110)
+        val p = if (raw <= 1f) raw.coerceAtLeast(0f) else (1f + (raw - 1f) * 0.25f).coerceAtMost(1.5f)
+        dragProgress = p
+        val q = min(p, 1f)
+        sW.target = lerp(dragW0, dragW1, q)
+        sH.target = if (p <= 1f) lerp(dragH0, dragH1, q) else dragH1 + (p - 1f) * dp(60)
+        sR.target = lerp(idleH / 2f, min(dp(34), dragH1 / 2f), q)
+        startFrames()
+    }
+
+    private fun endDrag(vy: Float, cancelled: Boolean) {
+        dragging = false
+        val open = !cancelled && (dragProgress > 0.4f || vy > dp(800))
+        dragProgress = 0f
+        if (open) {
+            carryAlpha = previewAlpha
+            expandUser()
+        } else {
+            refresh()
         }
     }
 
@@ -976,8 +1245,10 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 return false
             }
             MotionEvent.ACTION_DOWN -> {
+                velocity?.recycle()
+                velocity = VelocityTracker.obtain().also { it.addMovement(e) }
                 downX = e.x; downY = e.y; consumed = false
-                downOutside = !islandRect.contains(e.x, e.y)
+                downOutside = !islandRect.contains(e.x, e.y) && !bubbleRect.contains(e.x, e.y)
                 if (downOutside) {
                     if (shape == Shape.EXPANDED) {
                         consumed = true
@@ -991,26 +1262,51 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
             }
             MotionEvent.ACTION_MOVE -> {
+                velocity?.addMovement(e)
                 val dx = e.x - downX
                 val dy = e.y - downY
                 if (abs(dx) > touchSlop || abs(dy) > touchSlop) handler.removeCallbacks(longPress)
-                if (!consumed && dy > dp(26) && shape != Shape.EXPANDED) {
-                    consumed = true
-                    release()
-                    host.openNotificationShade()
-                } else if (!consumed && dy < -dp(20) && shape == Shape.EXPANDED) {
-                    consumed = true
-                    collapse()
+                when {
+                    consumed -> {}
+                    dragging -> updateDrag(dy)
+                    // Runterziehen auf der Insel öffnet sie (folgt dem Finger).
+                    !downOutside && canPullOpen() && dy > touchSlop -> {
+                        beginDrag()
+                        updateDrag(dy)
+                    }
+                    // Neben der Insel (oder bei Lade-/Ton-Anzeige) runterwischen: Benachrichtigungsleiste.
+                    dy > dp(26) && shape != Shape.EXPANDED -> {
+                        consumed = true
+                        release()
+                        host.openNotificationShade()
+                    }
+                    dy < -dp(20) && shape == Shape.EXPANDED -> {
+                        consumed = true
+                        collapse()
+                    }
                 }
             }
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(longPress)
                 release()
-                if (!consumed && !downOutside && abs(e.x - downX) < touchSlop * 2 && abs(e.y - downY) < touchSlop * 2) onTap(e.x, e.y)
+                val vt = velocity
+                vt?.addMovement(e)
+                vt?.computeCurrentVelocity(1000)
+                val vy = vt?.yVelocity ?: 0f
+                vt?.recycle()
+                velocity = null
+                if (dragging) {
+                    endDrag(vy, cancelled = false)
+                } else if (!consumed && !downOutside && abs(e.x - downX) < touchSlop * 2 && abs(e.y - downY) < touchSlop * 2) {
+                    onTap(e.x, e.y)
+                }
             }
             MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longPress)
                 release()
+                velocity?.recycle()
+                velocity = null
+                if (dragging) endDrag(0f, cancelled = true)
             }
         }
         return true
@@ -1025,7 +1321,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private fun onTap(x: Float, y: Float) {
         when (shape) {
             Shape.COMPACT -> when (content) {
-                is Content.Media, is Content.Live -> expandUser()
+                is Content.Stack -> expandUser()
                 else -> {
                     transientContent = null
                     refresh()
@@ -1046,11 +1342,23 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 return
             }
         }
-        when (val c = content) {
+        // Welcher Abschnitt des Stapels wurde getroffen?
+        val main = (content as? Content.Stack)?.main
+        val hit = sectionHits.firstOrNull { it.first.contains(x, y) }?.second ?: main ?: content
+        val isRow = main != null && hit !== main
+        when (val c = hit) {
             is Content.Media -> {
                 val ctl = c.m.controller?.transportControls
                 bumpExpandTimeout()
                 when {
+                    isRow && hitRowPlay.contains(x, y) -> {
+                        performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                        if (c.m.playing) ctl?.pause() else ctl?.play()
+                    }
+                    isRow -> {
+                        send(c.m.controller?.sessionActivity)
+                        collapse()
+                    }
                     hitPlay.contains(x, y) -> {
                         performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                         if (c.m.playing) ctl?.pause() else ctl?.play()
@@ -1119,6 +1427,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         const val YELLOW = 0xFFFFD60A.toInt()
 
         private const val NOTICE_MS = 5000L
+        private const val MAX_STACK = 3
+        private const val ROW_DP = 62f
+        private const val BUBBLE_GAP_DP = 7f
         private const val TRANSIENT_MS = 2800L
         private const val EXPANDED_MS = 8000L
         private const val FADE_OUT_MS = 110f
