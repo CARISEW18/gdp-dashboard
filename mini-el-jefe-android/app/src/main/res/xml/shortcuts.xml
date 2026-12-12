@@ -1,0 +1,10 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="listen" android:enabled="true"
+        android:icon="@drawable/ic_tile" android:shortcutShortLabel="@string/app_name"
+        android:shortcutLongLabel="@string/app_name">
+        <intent android:action="android.intent.action.MAIN"
+            android:targetPackage="com.eljefe.mini" android:targetClass="com.eljefe.mini.MainActivity">
+            <extra android:name="listen" android:value="true" />
+        </intent>
+    </shortcut>
+</shortcuts>
