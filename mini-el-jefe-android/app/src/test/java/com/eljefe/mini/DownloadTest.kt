@@ -205,6 +205,46 @@ class HuggingFaceAndGmailParseTest {
         assertEquals(MailCategory.BILLS, MailRules.classify(m.copy(gmailLabels = setOf("CATEGORY_UPDATES"), subject = "Ihre Rechnung Nr. 4711")))
     }
 
+    @Test fun expiredTokenIsRenewedOnce() {
+        val tokens = ArrayDeque(listOf("alt", "neu"))
+        val dropped = mutableListOf<String>()
+        val used = mutableListOf<String>()
+        var current = tokens.removeFirst()
+        val r = GoogleMail.callWithRenewal(
+            token = { current },
+            drop = { dropped += it; current = tokens.removeFirst() },
+            sleep = { fail("keine Pause bei 401") },
+        ) { t -> used += t; if (t == "alt") throw GmailHttpException(401, "abgelaufen") else "ok" }
+        assertEquals("ok", r)
+        assertEquals(listOf("alt"), dropped)
+        assertEquals(listOf("alt", "neu"), used)
+        // bleibt es bei 401, kommt nach einem neuen Versuch der Fehler
+        try {
+            GoogleMail.callWithRenewal({ "x" }, {}, {}) { throw GmailHttpException(401, "abgelaufen") }
+            fail("401 hätte gemeldet werden müssen")
+        } catch (e: GmailHttpException) { assertEquals(401, e.code) }
+    }
+
+    @Test fun shortOutagesAreRetried() {
+        val pauses = mutableListOf<Long>()
+        var calls = 0
+        val r = GoogleMail.callWithRenewal({ "t" }, {}, { pauses += it }) {
+            calls++
+            when (calls) { 1 -> throw GmailHttpException(503, "weg"); 2 -> throw java.net.SocketTimeoutException("langsam"); else -> "ok" }
+        }
+        assertEquals("ok", r)
+        assertEquals(listOf(1000L, 2000L), pauses)
+        // 403 (z. B. Gmail-API nicht aktiviert) wird nicht wiederholt
+        var n = 0
+        try { GoogleMail.callWithRenewal({ "t" }, {}, { fail("keine Pause") }) { n++; throw GmailHttpException(403, "aus") } } catch (_: GmailHttpException) {}
+        assertEquals(1, n)
+        // Netz dauerhaft weg: nach 4 Versuchen eine verständliche Meldung
+        try {
+            GoogleMail.callWithRenewal({ "t" }, {}, {}) { throw java.io.IOException("kein Netz") }
+            fail()
+        } catch (e: java.io.IOException) { assertTrue(e.message!!.contains("Keine Verbindung zu Gmail")) }
+    }
+
     @Test fun apiErrors() {
         assertTrue(GoogleMail.apiError(403, """{"error":{"message":"Gmail API has not been used in project 1 before or it is disabled."}}""").contains("aktiviert"))
         assertTrue(GoogleMail.apiError(401, "").contains("neu anmelden"))

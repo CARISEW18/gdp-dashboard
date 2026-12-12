@@ -1,11 +1,16 @@
 package com.eljefe.mini
 
+import android.accounts.Account
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.ClearTokenRequest
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.identity.RevokeAccessRequest
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Tasks
@@ -17,6 +22,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -36,6 +42,12 @@ data class MailPlan(val mails: List<Pair<MailInfo, MailCategory>>) {
 
 class NeedsGoogleConsent(val result: AuthorizationResult) : Exception("Google-Freigabe nötig")
 
+/** Antwort der Gmail-API mit Fehlercode. */
+class GmailHttpException(val code: Int, msg: String) : IOException(msg)
+
+/** Ein Schritt der Verbindungsprüfung: ok = true (✅), false (❌) oder null (⚠ Hinweis). */
+data class Check(val step: String, val ok: Boolean?, val detail: String, val fixUrl: String? = null)
+
 /**
  * Gmail über dein Google-Konto: Anmeldung mit der Google-Kontoauswahl des Handys,
  * danach spricht El Jefe direkt mit der Gmail-API. Kein Passwort in der App.
@@ -53,13 +65,31 @@ class GoogleMail(private val context: Context) : MailBackend {
     val connected: Boolean get() = connectedAddress != null
     override val accountLabel: String get() = connectedAddress ?: "Google-Konto"
 
+    /** Zuletzt geholter Zugangsschlüssel (gilt ca. 1 Stunde, Google erneuert ihn von selbst). */
+    @Volatile private var cachedToken: String? = null
+
+    /** Trennen und die Freigabe bei Google zurücknehmen (klappt das nicht, bleibt sie in myaccount.google.com sichtbar). */
     fun disconnect() {
-        // Die Freigabe selbst widerrufst du unter myaccount.google.com → Sicherheit → Drittanbieter-Apps.
+        val address = connectedAddress
+        if (address != null) runCatching {
+            Identity.getAuthorizationClient(context).revokeAccess(
+                RevokeAccessRequest.builder().setAccount(Account(address, "com.google")).setScopes(listOf(Scope(SCOPE))).build(),
+            )
+        }
+        cachedToken = null
         sp.edit().clear().apply()
     }
 
+    /** Vergisst nur, welches Konto gemerkt ist (für „Anderes Konto“). */
+    fun forgetAccount() {
+        cachedToken = null
+        sp.edit().remove("address").apply()
+    }
+
+    /** Mit gemerktem Konto: keine Kontoauswahl mehr, und Google fragt beim richtigen Konto nach. */
     private fun request() = AuthorizationRequest.builder()
         .setRequestedScopes(listOf(Scope(SCOPE)))
+        .apply { connectedAddress?.let { setAccount(Account(it, "com.google")) } }
         .build()
 
     /** Startet die Anmeldung. Zeigt Google eine Auswahl/Zustimmung, muss die Activity sie anzeigen. */
@@ -81,6 +111,7 @@ class GoogleMail(private val context: Context) : MailBackend {
 
     /** Nach der Anmeldung: Adresse holen und merken. Läuft im Hintergrund. */
     fun completeConnection(token: String): String {
+        cachedToken = token
         val profile = JSONObject(http("GET", "$BASE/profile", token))
         val address = profile.getString("emailAddress")
         connectedAddress = address
@@ -89,21 +120,92 @@ class GoogleMail(private val context: Context) : MailBackend {
 
     /** Frischer Zugangsschlüssel ohne Rückfrage (Google merkt sich die Freigabe). Hintergrund-Thread. */
     private fun token(): String {
+        cachedToken?.let { return it }
+        return freshToken()
+    }
+
+    @Synchronized
+    private fun freshToken(): String {
         val r = try {
             Tasks.await(Identity.getAuthorizationClient(context).authorize(request()))
         } catch (e: Exception) {
             throw IllegalStateException(explain(e.cause ?: e))
         }
         if (r.hasResolution()) throw NeedsGoogleConsent(r)
-        return r.accessToken ?: error("Kein Zugang von Google")
+        return (r.accessToken ?: error("Kein Zugang von Google")).also { cachedToken = it }
+    }
+
+    /** Abgelaufenen Schlüssel bei Google löschen, damit der nächste wirklich neu ist. */
+    private fun dropToken(bad: String) {
+        if (cachedToken == bad) cachedToken = null
+        runCatching { Tasks.await(Identity.getAuthorizationClient(context).clearToken(ClearTokenRequest.builder().setToken(bad).build())) }
+    }
+
+    /**
+     * Gmail-Aufruf mit allem, was ihn zuverlässig macht: abgelaufener Schlüssel (401) → bei Google
+     * löschen, neuen holen, nochmal; kurze Störungen (Netz, 429, 5xx) → bis zu 3 Versuche mit Pause.
+     */
+    private fun api(method: String, url: String, body: String? = null): String =
+        callWithRenewal(token = ::token, drop = ::dropToken, sleep = { Thread.sleep(it) }) { t -> http(method, url, t, body) }
+
+    // ---------- Verbindung prüfen ----------
+
+    /** Prüft Schritt für Schritt, ob der Google-Zugang klappt, und sagt bei einem Fehler, was zu tun ist. Hintergrund-Thread. */
+    fun diagnose(): List<Check> {
+        val out = mutableListOf<Check>()
+        val play = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)
+        out += if (play == ConnectionResult.SUCCESS) Check("Google-Play-Dienste", true, "vorhanden")
+        else Check("Google-Play-Dienste", false, "fehlen oder sind veraltet (Code $play). Im Play Store „Google Play-Dienste“ aktualisieren.")
+        if (play != ConnectionResult.SUCCESS) return out
+
+        val net = runCatching {
+            (URL("https://gmail.googleapis.com/").openConnection() as HttpURLConnection).run {
+                connectTimeout = 8_000; readTimeout = 8_000; responseCode
+            }
+        }
+        out += if (net.isSuccess) Check("Internet", true, "Gmail-Server erreichbar")
+        else Check("Internet", false, "Gmail-Server nicht erreichbar: ${net.exceptionOrNull()?.message}")
+        if (net.isFailure) return out
+
+        val token = try {
+            freshToken()
+        } catch (e: NeedsGoogleConsent) {
+            out += Check("Anmeldung", null, "Google möchte, dass du die Freigabe bestätigst. Tipp auf „Mit Google anmelden“.")
+            return out
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            out += Check("Anmeldung", false, msg, if (msg.contains("SHA-1")) "https://console.cloud.google.com/auth/clients" else null)
+            return out
+        }
+        out += Check("Anmeldung", true, "Google gibt einen Schlüssel für ${connectedAddress ?: "dein Konto"}")
+
+        try {
+            val address = JSONObject(http("GET", "$BASE/profile", token)).getString("emailAddress")
+            if (connectedAddress == null) connectedAddress = address
+            out += Check("Gmail-API", true, "Postfach $address lesbar")
+        } catch (e: GmailHttpException) {
+            val fix = if (e.code == 403) "https://console.cloud.google.com/apis/library/gmail.googleapis.com" else null
+            out += Check("Gmail-API", false, e.message.orEmpty(), fix)
+            if (e.code == 401) dropToken(token)
+            return out
+        } catch (e: Exception) {
+            out += Check("Gmail-API", false, e.message ?: e.javaClass.simpleName)
+            return out
+        }
+        try {
+            val n = labelIds(token).size
+            out += Check("Labels", true, "$n Labels, El Jefe darf einsortieren")
+        } catch (e: Exception) {
+            out += Check("Labels", false, e.message ?: e.javaClass.simpleName)
+        }
+        return out
     }
 
     // ---------- Gmail-API ----------
 
     override fun plan(days: Int, max: Int, ai: ((MailInfo) -> MailCategory?)?): MailPlan {
-        val t = token()
-        val ids = listIds(t, "in:inbox newer_than:${days}d", max)
-        val infos = fetchAll(t, ids)
+        val ids = listIds("in:inbox newer_than:${days}d", max)
+        val infos = fetchAll(ids)
         val list = infos.map { m ->
             var cat = MailRules.classify(m)
             if (cat == MailCategory.OTHER && ai != null) cat = ai(m) ?: cat
@@ -113,21 +215,20 @@ class GoogleMail(private val context: Context) : MailBackend {
     }
 
     override fun apply(plan: MailPlan, archive: Set<MailCategory>, progress: (String) -> Unit): String {
-        val t = token()
-        val labels = labelIds(t)
+        val labels = labelIds(null)
         var labelled = 0
         var archived = 0
         for ((cat, entries) in plan.byCategory()) {
             val ids = entries.map { it.first.id }
             if (ids.isEmpty()) continue
             progress("${cat.label}: ${ids.size}")
-            val labelId = labels[cat.gmailLabel] ?: createLabel(t, cat.gmailLabel)
+            val labelId = labels[cat.gmailLabel] ?: createLabel(cat.gmailLabel)
             for (chunk in ids.chunked(500)) {
                 val body = JSONObject()
                     .put("ids", JSONArray(chunk))
                     .put("addLabelIds", JSONArray(listOf(labelId)))
                 if (cat in archive) body.put("removeLabelIds", JSONArray(listOf("INBOX")))
-                http("POST", "$BASE/messages/batchModify", t, body.toString())
+                api("POST", "$BASE/messages/batchModify", body.toString())
             }
             labelled += ids.size
             if (cat in archive) archived += ids.size
@@ -136,19 +237,18 @@ class GoogleMail(private val context: Context) : MailBackend {
     }
 
     override fun unread(max: Int): Pair<Int, List<MailInfo>> {
-        val t = token()
-        val res = JSONObject(http("GET", "$BASE/messages?maxResults=$max&q=" + enc("is:unread in:inbox"), t))
+        val res = JSONObject(api("GET", "$BASE/messages?maxResults=$max&q=" + enc("is:unread in:inbox")))
         val ids = res.optJSONArray("messages")?.let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("id") } }.orEmpty()
         val count = res.optInt("resultSizeEstimate", ids.size)
-        return count to fetchAll(t, ids).sortedByDescending { it.receivedMillis }
+        return count to fetchAll(ids).sortedByDescending { it.receivedMillis }
     }
 
-    private fun listIds(t: String, q: String, max: Int): List<String> {
+    private fun listIds(q: String, max: Int): List<String> {
         val ids = mutableListOf<String>()
         var page: String? = null
         do {
             val url = "$BASE/messages?maxResults=${minOf(100, max - ids.size)}&q=${enc(q)}" + (page?.let { "&pageToken=$it" } ?: "")
-            val res = JSONObject(http("GET", url, t))
+            val res = JSONObject(api("GET", url))
             res.optJSONArray("messages")?.let { a -> for (i in 0 until a.length()) ids += a.getJSONObject(i).getString("id") }
             page = res.optString("nextPageToken").ifBlank { null }
         } while (page != null && ids.size < max)
@@ -156,25 +256,27 @@ class GoogleMail(private val context: Context) : MailBackend {
     }
 
     /** Kopfzeilen vieler Mails parallel holen (8 gleichzeitig, schont Googles Limits). */
-    private fun fetchAll(t: String, ids: List<String>): List<MailInfo> = runBlocking(Dispatchers.IO) {
+    private fun fetchAll(ids: List<String>): List<MailInfo> = runBlocking(Dispatchers.IO) {
         val gate = Semaphore(8)
-        ids.map { id -> async { gate.withPermit { runCatching { fetch(t, id) }.getOrNull() } } }.awaitAll().filterNotNull()
+        ids.map { id -> async { gate.withPermit { runCatching { fetch(id) }.getOrNull() } } }.awaitAll().filterNotNull()
     }
 
-    private fun fetch(t: String, id: String): MailInfo {
+    private fun fetch(id: String): MailInfo {
         val headers = listOf("From", "Subject", "List-Unsubscribe", "Precedence", "List-Id")
         val url = "$BASE/messages/$id?format=metadata" + headers.joinToString("") { "&metadataHeaders=$it" }
-        return parseMessage(JSONObject(http("GET", url, t)))
+        return parseMessage(JSONObject(api("GET", url)))
     }
 
-    private fun labelIds(t: String): Map<String, String> {
-        val a = JSONObject(http("GET", "$BASE/labels", t)).optJSONArray("labels") ?: return emptyMap()
+    /** Mit [t] direkt (für die Prüfung), sonst über [api] mit allen Wiederholungen. */
+    private fun labelIds(t: String?): Map<String, String> {
+        val text = if (t != null) http("GET", "$BASE/labels", t) else api("GET", "$BASE/labels")
+        val a = JSONObject(text).optJSONArray("labels") ?: return emptyMap()
         return (0 until a.length()).associate { a.getJSONObject(it).let { l -> l.getString("name") to l.getString("id") } }
     }
 
-    private fun createLabel(t: String, name: String): String {
+    private fun createLabel(name: String): String {
         val body = JSONObject().put("name", name).put("labelListVisibility", "labelShow").put("messageListVisibility", "show")
-        return JSONObject(http("POST", "$BASE/labels", t, body.toString())).getString("id")
+        return JSONObject(api("POST", "$BASE/labels", body.toString())).getString("id")
     }
 
     private fun http(method: String, url: String, token: String, body: String? = null): String {
@@ -191,7 +293,7 @@ class GoogleMail(private val context: Context) : MailBackend {
         }
         val code = c.responseCode
         val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
-        if (code !in 200..299) throw IllegalStateException(apiError(code, text))
+        if (code !in 200..299) throw GmailHttpException(code, apiError(code, text))
         return text
     }
 
@@ -201,6 +303,31 @@ class GoogleMail(private val context: Context) : MailBackend {
         private const val BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
 
         private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+        /**
+         * Ein Gmail-Aufruf, der kleine Pannen selbst behebt:
+         * 401 (Schlüssel abgelaufen) → Schlüssel verwerfen, neuen holen, einmal nochmal;
+         * 429/5xx oder Netzfehler → bis zu 3 weitere Versuche mit 1, 2, 4 Sekunden Pause.
+         */
+        fun callWithRenewal(token: () -> String, drop: (String) -> Unit, sleep: (Long) -> Unit, call: (String) -> String): String {
+            var attempt = 0
+            var renewed = false
+            while (true) {
+                val t = token()
+                try {
+                    return call(t)
+                } catch (e: GmailHttpException) {
+                    when {
+                        e.code == 401 && !renewed -> { renewed = true; drop(t) }
+                        (e.code == 429 || e.code >= 500) && attempt < 3 -> sleep(1000L shl attempt++)
+                        else -> throw e
+                    }
+                } catch (e: IOException) {
+                    if (attempt >= 3) throw IOException("Keine Verbindung zu Gmail (${e.message}).")
+                    sleep(1000L shl attempt++)
+                }
+            }
+        }
 
         /** Wandelt eine Antwort der Gmail-API (format=metadata) in [MailInfo]. */
         fun parseMessage(o: JSONObject): MailInfo {
@@ -248,6 +375,9 @@ class GoogleMail(private val context: Context) : MailBackend {
                 10 -> "Google kennt diese App noch nicht. Prüf in deinem Cloud-Projekt den Android-Client: Paketname com.eljefe.mini und der SHA-1 aus der Anleitung. Nach dem Anlegen kann es ein paar Minuten dauern."
                 16 -> "Anmeldung abgebrochen."
                 7 -> "Keine Internetverbindung."
+                4 -> "Google möchte, dass du dich neu anmeldest. Tipp auf „Mit Google anmelden“."
+                8 -> "Google hatte einen internen Fehler. Bitte gleich nochmal versuchen."
+                17 -> "Die Google Play-Dienste sind veraltet. Bitte im Play Store aktualisieren."
                 null -> e.message ?: e.javaClass.simpleName
                 else -> "Google-Anmeldung fehlgeschlagen (Code ${api.statusCode}): ${api.message}"
             }

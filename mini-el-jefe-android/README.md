@@ -10,7 +10,7 @@ Dann kriecht er durchs Netz, steuert dein Handy und sortiert deine Gmail-Mails. 
 1. `release/ElJefe.apk` am Handy herunterladen, öffnen, **Installieren**.
    Blockiert? *Einstellungen → Sicherheit und Datenschutz → Auto Blocker* kurz aus.
 2. **El Jefe** öffnen, Geheimcode „El Jefe“ tippen oder 🎤 drücken und sagen.
-3. Optional, aber empfohlen: **KI-Modell → Herunterladen** (ca. 1,5–2 GB, am besten im WLAN).
+3. Optional, aber empfohlen: **KI-Modell → Gemma 4 E4B laden** (3,66 GB, am besten im WLAN).
 4. Schnellstart: Kachel **„El Jefe“** in die Schnelleinstellungen ziehen (oben runterwischen → ✏️).
    Ein Tipp darauf öffnet El Jefe und er hört sofort zu.
 
@@ -42,24 +42,34 @@ Rechte fragt El Jefe erst, wenn ein Befehl sie braucht.
 
 ## Gmail sortieren
 
-### Mit Google-Konto (empfohlen, ab 1.1)
+### Mit Google-Konto (empfohlen)
 Kein Passwort in der App, echte Gmail-Labels, und Gmails eigene Sortierung (Werbung, Soziale Netzwerke) hilft mit.
-Google verlangt dafür einmalig ein eigenes kleines Cloud-Projekt (kostenlos, ca. 10 Minuten). Die Schritte stehen auch in der App unter **Gmail**:
+Google verlangt dafür einmalig ein eigenes kleines Cloud-Projekt (kostenlos, ca. 10 Minuten, am PC am einfachsten).
+Die Schritte stehen auch in der App unter **Gmail**:
 
 1. <https://console.cloud.google.com/projectcreate> → neues Projekt „El Jefe“.
 2. <https://console.cloud.google.com/apis/library/gmail.googleapis.com> → **Aktivieren**.
 3. <https://console.cloud.google.com/auth/overview> → **Jetzt starten**: App-Name „El Jefe“, deine Adresse, Zielgruppe **Extern**.
-   Danach unter **Zielgruppe → Testnutzer** deine Gmail-Adresse eintragen.
-4. <https://console.cloud.google.com/auth/clients/create> → Typ **Android**, Paketname `com.eljefe.mini`,
+4. <https://console.cloud.google.com/auth/audience> → **App veröffentlichen** („In Produktion“).
+   Im Testmodus nimmt Google die Freigabe nach 7 Tagen zurück, das war bisher der häufigste Grund für „geht plötzlich nicht mehr“.
+   (Wer im Testmodus bleibt, muss dort seine Adresse als Testnutzer eintragen und alle 7 Tage neu zustimmen.)
+5. <https://console.cloud.google.com/auth/clients/create> → Typ **Android**, Paketname `com.eljefe.mini`,
    SHA-1 aus der App (Knopf „Paketname + SHA-1 kopieren“). Für die APK in diesem Ordner ist das
    `A5:7D:5F:9B:55:87:F7:13:CA:34:3B:69:91:48:59:5D:28:B7:48:9B`.
-5. In El Jefe **Gmail → Mit Google anmelden**. Die Warnung „App nicht überprüft“ kommt, weil es deine eigene App ist: *Erweitert → Weiter*.
+6. In El Jefe **Gmail → Mit Google anmelden**. Die Warnung „App nicht überprüft“ kommt, weil es deine eigene App ist:
+   *Erweitert → Zu El Jefe wechseln*.
 
-Im Testmodus fragt Google eventuell alle 7 Tage neu nach der Freigabe. El Jefe zeigt die Abfrage dann von selbst.
-Widerrufen: <https://myaccount.google.com/connections>.
+**Seit 1.2 zuverlässiger:**
+- El Jefe **merkt sich das Konto** (keine Kontoauswahl mehr bei mehreren Google-Konten auf dem Handy).
+- Läuft der Zugangsschlüssel ab, holt er **von selbst einen neuen** und wiederholt den Auftrag.
+  Kurze Störungen (Netz weg, Google überlastet) werden bis zu dreimal wiederholt.
+- **Gmail → Verbindung testen** prüft Schritt für Schritt (Play-Dienste, Internet, Anmeldung, Gmail-API, Labels)
+  und sagt bei ❌ genau, was fehlt, mit Knopf **Beheben** zur richtigen Seite in der Google Cloud.
+- Ist zusätzlich ein **App-Passwort** gespeichert, nimmt El Jefe es automatisch, wenn das Google-Konto mal hakt.
+- **Trennen** nimmt die Freigabe auch bei Google zurück. Kontrolle: <https://myaccount.google.com/connections>.
 
-### Mit App-Passwort (Alternative)
-**Gmail → Stattdessen App-Passwort benutzen**. Bestätigung in zwei Schritten an → <https://myaccount.google.com/apppasswords> → 16 Zeichen einfügen.
+### Mit App-Passwort (Alternative oder Ersatz)
+**Gmail → App-Passwort als Ersatz einrichten**. Bestätigung in zwei Schritten an → <https://myaccount.google.com/apppasswords> → 16 Zeichen einfügen.
 Das Passwort liegt verschlüsselt im Android-Schlüsselspeicher und geht nur an `imap.gmail.com`.
 
 ### So sortiert El Jefe
@@ -80,18 +90,31 @@ Ausgegraut? *Einstellungen → Apps → El Jefe → ⋮ → „Eingeschränkte E
 - Unten steht dabei immer eine Leiste mit **Stopp**. Knöpfe wie **Senden, Kaufen, Bestellen, Bezahlen, Löschen, Anrufen,
   Bestätigen** drückt El Jefe nur, wenn du dort **Erlauben** tippst.
 - Ehrlich: Ein kleines Handy-Modell ist bei langen Aufgaben in fremden Apps unzuverlässig. Kurze, klare Aufträge klappen am besten.
-  Das Qwen-3B-Modell ist klüger, aber langsamer (Datei unter **KI-Modell → Datei wählen**).
+  Mit Gemma 4 E4B klappt das deutlich besser als mit den kleinen Modellen von 1.0/1.1.
 - Die Bedienungshilfe kann alles auf dem Bildschirm lesen. Schalte sie aus, wenn du sie nicht brauchst.
 
-## Lokale KI
+## Lokale KI (seit 1.2: Gemma 4)
 
-- MediaPipe LLM Inference mit Qwen 2.5 (`.task`-Datei). Läuft auf dem Grafikchip, sonst auf dem Prozessor.
-- **KI-Modell → Herunterladen** holt `Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task` (1,6 GB) von Hugging Face.
-  **Kleines Modell** holt die 0,5B-Version (550 MB): schneller, aber einfacher.
-- Seit 1.1 lädt El Jefe **selbst** statt mit dem Android-Download-Manager (der große Dateien auf Samsung-Handys gern still
-  in „wartet auf WLAN“ parkt). Fortschritt, Tempo und Restzeit stehen in der App und in der Benachrichtigung.
-  Bricht die Verbindung ab, versucht er es bis zu 8-mal neu und **setzt an derselben Stelle fort**. „Anhalten“ und „Weiter“ gehen jederzeit.
-- Notlösungen: **Im Browser herunterladen** und danach **Modell-Datei vom Handy wählen**, oder jede andere MediaPipe-`.task`-Datei wählen.
+Googles **Gemma 4** über die neue Laufzeit **LiteRT-LM** (Nachfolger von MediaPipe), frei ladbar, Apache-2.0-Lizenz.
+Messwerte für das **Galaxy S26 Ultra** aus den offiziellen Modellkarten (Grafikchip, 1024 Token rein, 256 raus):
+
+| Modell | Datei | Größe | Schreibtempo | Erste Antwort |
+|---|---|---|---|---|
+| **Gemma 4 E4B** (empfohlen) | `gemma-4-E4B-it.litertlm` | 3,66 GB | ca. 22 Token/s | 0,8 s |
+| Gemma 4 E2B (schneller) | `gemma-4-E2B-it.litertlm` | 2,59 GB | ca. 52 Token/s | 0,3 s |
+
+- El Jefe empfiehlt das Modell nach Arbeitsspeicher: ab ca. 7 GB (das S26 Ultra hat 12/16 GB) **E4B**, sonst E2B.
+  Unter **KI-Modell** kannst du jederzeit wechseln.
+- Größere Modelle (Gemma 4 12B/26B, Qwen3.5 9B) gibt es auch, sie sind aber für PCs gedacht und zu langsam
+  bzw. zu groß fürs Handy.
+- Startet erst auf dem **Grafikchip**, sonst auf dem **Prozessor**. Stürzt der Grafikchip-Start einmal ab,
+  merkt El Jefe das und nimmt beim nächsten Mal von selbst den Prozessor („Grafikchip wieder versuchen“ setzt das zurück).
+- Download: eigener Downloader mit Fortschritt in der Benachrichtigung, bis zu 8 neue Versuche,
+  **setzt an derselben Stelle fort**. Danach prüft El Jefe die **SHA-256-Prüfsumme**. Eine beschädigte Datei wird
+  gelöscht statt die App abstürzen zu lassen. Die alten Qwen-Modelle (`.task`) werden danach gelöscht.
+- Eigene Modelle: **Modell-Datei vom Handy wählen** nimmt jede LiteRT-LM-Datei (`.litertlm`).
+  Die Rückfragen vor Senden, Kaufen, Löschen usw. gelten bei jedem Modell.
+- Notlösung: **Im Browser herunterladen** und danach **Modell-Datei vom Handy wählen**.
 - Ohne Modell liefert der Crawler eine **Kurzfassung ohne KI**. Alles andere außer „Alles steuern“ geht auch so.
 
 ## Datenschutz
@@ -108,16 +131,16 @@ Ausgegraut? *Einstellungen → Apps → El Jefe → ⋮ → „Eingeschränkte E
 | `Router.kt` | Auftrag → Befehl (feste deutsche Regeln: Uhrzeiten, Tage, Dauer …) |
 | `Crawler.kt` / `Order.kt` | Suche, Seiten lesen (jsoup), Links bewerten, robots.txt |
 | `Summarizer.kt` | passende Sätze auswählen, Auftrag für die KI bauen |
-| `LocalAi.kt` / `ModelStore.kt` | lokales Modell starten, passende Datei bei Hugging Face finden |
+| `LocalAi.kt` / `ModelStore.kt` | Gemma 4 mit LiteRT-LM starten (Grafikchip/Prozessor, Startschutz), Modellwahl, Prüfsumme |
 | `ModelDownloadService.kt` / `ResumableDownload.kt` | eigener Download mit Fortsetzen, Wiederholen, Benachrichtigung |
 | `PhoneTools.kt` | Apps, Wecker, Timer, Licht, Akku, Kalender, Kontakte, Dateien, Fotos |
 | `MailRules.kt` | Mail-Kategorien (feste Regeln + Gmails eigene Kategorien) |
-| `GoogleMail.kt` | Gmail-API mit Google-Konto: Anmeldung, Labels, Archivieren |
+| `GoogleMail.kt` | Gmail-API mit Google-Konto: Anmeldung, Schlüssel erneuern, Verbindung testen, Labels, Archivieren |
 | `Gmail.kt` | Gmail per IMAP mit App-Passwort, verschlüsselte Zugangsdaten |
 | `ControlAgent.kt` / `ControlService.kt` | Bildschirm lesen, KI-Schritte, Tippen/Schreiben/Wischen, Stopp/Erlauben-Leiste |
 | `MainActivity.kt` / `OrbView.kt` | Oberfläche, Sprache, Sprachausgabe |
 
 ```bash
-./gradlew testDebugUnitTest   # 39 Tests + rendert screenshots/
+./gradlew testDebugUnitTest   # 43 Tests + rendert screenshots/
 ./gradlew assembleRelease     # → app/build/outputs/apk/release/app-release.apk
 ```

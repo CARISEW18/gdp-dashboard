@@ -683,11 +683,31 @@ class MainActivity : Activity() {
 
     // ---- Gmail ----
 
+    /** Kurze Zeile ins Protokoll unter der Antwort (von jedem Thread aus). */
+    private fun note(s: String) {
+        Log.add(s)
+        main.post { logView.text = (logView.text.toString().lines().takeLast(12) + s).joinToString("\n") }
+    }
+
     /** Gmail mit Google-Konto, sonst mit App-Passwort, sonst nichts. */
     private fun mailBackend(): MailBackend? = when {
         googleMail.connected -> googleMail
         gmail.configured -> gmail
         else -> null
+    }
+
+    /**
+     * Führt einen Mail-Zugriff aus. Klappt das Google-Konto nicht (außer wenn Google nur eine Bestätigung will)
+     * und ist ein App-Passwort gespeichert, nimmt El Jefe automatisch das. Hintergrund-Thread.
+     */
+    private fun <T> withMail(backend: MailBackend, block: (MailBackend) -> T): Pair<MailBackend, T> = try {
+        backend to block(backend)
+    } catch (e: Exception) {
+        val consent = e is NeedsGoogleConsent || e.cause is NeedsGoogleConsent
+        if (backend === googleMail && !consent && gmail.configured) {
+            note("Google-Konto klappt gerade nicht (${e.message}). Nehme das App-Passwort.")
+            gmail to block(gmail)
+        } else throw e
     }
 
     /** Fehler beim Mail-Zugriff: Braucht Google eine neue Zustimmung, wird sie gezeigt und der Befehl wiederholt. */
@@ -701,6 +721,7 @@ class MainActivity : Activity() {
             finishWith("Google möchte die Freigabe noch einmal bestätigen.")
         } else {
             finishWith("Gmail: ${e.message ?: e.javaClass.simpleName}")
+            if (googleMail.connected) note("Tipp: Unter „Gmail“ → „Verbindung testen“ siehst du, welcher Schritt hakt.")
         }
     }
 
@@ -711,20 +732,22 @@ class MainActivity : Activity() {
             try {
                 val useAi = prefs.useAi && ai.modelFile != null
                 var aiCount = 0
-                val plan = withContext(Dispatchers.IO) {
-                    backend.plan(ai = if (!useAi) null else { m ->
-                        if (aiCount++ >= 15 || !ai.ensureLoaded()) null
-                        else MailCategory.fromWord(ai.generate(MailRules.aiPrompt(m)) {}.lines().firstOrNull().orEmpty())
-                    })
+                val (used, plan) = withContext(Dispatchers.IO) {
+                    withMail(backend) { b ->
+                        b.plan(ai = if (!useAi) null else { m ->
+                            if (aiCount++ >= 15 || !ai.ensureLoaded()) null
+                            else MailCategory.fromWord(ai.generate(MailRules.aiPrompt(m)) {}.lines().firstOrNull().orEmpty())
+                        })
+                    }
                 }
                 if (plan.mails.isEmpty()) { finishWith("Keine Mails aus den letzten 14 Tagen im Posteingang."); return@launch }
                 val groups = plan.byCategory()
-                answer.text = "${plan.mails.size} Mails gelesen (${backend.accountLabel}):\n" +
+                answer.text = "${plan.mails.size} Mails gelesen (${used.accountLabel}):\n" +
                     groups.entries.joinToString("\n") { (c, l) -> "• ${c.label}: ${l.size}" }
                 showItems(plan.mails.take(40).map { (m, c) -> Item("${c.label}: ${m.subject}", m.fromName, null) })
                 orb.mood = OrbView.Mood.AWAKE
                 status.text = "wartet auf deine Freigabe"
-                showMailPlan(backend, plan)
+                showMailPlan(used, plan)
             } catch (e: Exception) {
                 mailFailed(e, Command.SortMail)
             }
@@ -771,7 +794,7 @@ class MainActivity : Activity() {
         showResult("NEUE MAILS", "Schaue nach …")
         job = scope.launch {
             try {
-                val (count, list) = withContext(Dispatchers.IO) { backend.unread() }
+                val (count, list) = withContext(Dispatchers.IO) { withMail(backend) { it.unread() }.second }
                 val text = if (count == 0) "Keine ungelesenen Mails." else
                     "$count ungelesene Mail${if (count == 1) "" else "s"}. Zuletzt von " +
                         list.take(3).joinToString(", ") { it.fromName } + "."
@@ -791,8 +814,11 @@ class MainActivity : Activity() {
         val sha1 = runCatching { GoogleMail.signingSha1(this) }.getOrDefault("?")
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
         val state = when {
-            googleMail.connected -> "✅ Verbunden mit ${googleMail.connectedAddress} (Google-Konto)<br><br>"
-            gmail.configured -> "Verbunden mit App-Passwort (${gmail.address}). Mit dem Google-Konto geht es besser.<br><br>"
+            googleMail.connected && gmail.configured -> "✅ Verbunden mit <b>${googleMail.connectedAddress}</b> (Google-Konto). " +
+                "Klappt das Konto mal nicht, nimmt El Jefe automatisch das App-Passwort.<br><br>"
+            googleMail.connected -> "✅ Verbunden mit <b>${googleMail.connectedAddress}</b> (Google-Konto). " +
+                "El Jefe merkt sich das Konto und holt neue Schlüssel selbst.<br><br>"
+            gmail.configured -> "Verbunden mit App-Passwort (${gmail.address}).<br><br>"
             else -> ""
         }
         box.addView(TextView(this).apply {
@@ -803,28 +829,33 @@ class MainActivity : Activity() {
                 state +
                     "<b>Mit Google-Konto anmelden</b>: kein Passwort in der App, echte Gmail-Labels, Gmails eigene Sortierung " +
                     "(Werbung, Soziale Netzwerke) hilft mit.<br><br>" +
-                    "<b>Einmalig vorbereiten</b> (Google verlangt das für jede App, die Gmail lesen darf, ca. 10 Minuten am Handy oder PC):<br>" +
+                    "<b>Einmalig vorbereiten</b> (Google verlangt das für jede App, die Gmail lesen darf, ca. 10 Minuten, am PC am einfachsten):<br>" +
                     "1. <a href=\"https://console.cloud.google.com/projectcreate\">console.cloud.google.com</a> → neues Projekt „El Jefe“.<br>" +
                     "2. <a href=\"https://console.cloud.google.com/apis/library/gmail.googleapis.com\">Gmail API</a> → <i>Aktivieren</i>.<br>" +
-                    "3. <a href=\"https://console.cloud.google.com/auth/overview\">Google Auth Platform</a> → <i>Jetzt starten</i>: App-Name „El Jefe“, deine Adresse, Zielgruppe <i>Extern</i>. " +
-                    "Danach unter <i>Zielgruppe</i> → <i>Testnutzer</i> deine Gmail-Adresse eintragen.<br>" +
-                    "4. <a href=\"https://console.cloud.google.com/auth/clients/create\">Client erstellen</a> → Typ <b>Android</b>:<br>" +
+                    "3. <a href=\"https://console.cloud.google.com/auth/overview\">Google Auth Platform</a> → <i>Jetzt starten</i>: App-Name „El Jefe“, deine Adresse, Zielgruppe <i>Extern</i>.<br>" +
+                    "4. <a href=\"https://console.cloud.google.com/auth/audience\">Zielgruppe</a> → <i>App veröffentlichen</i> (In Produktion). " +
+                    "Sonst nimmt Google die Freigabe im Testmodus nach 7 Tagen zurück. (Wer im Testmodus bleibt: dort deine Adresse als Testnutzer eintragen.)<br>" +
+                    "5. <a href=\"https://console.cloud.google.com/auth/clients/create\">Client erstellen</a> → Typ <b>Android</b>:<br>" +
                     "&nbsp;&nbsp;Paketname: <b>$packageName</b><br>" +
                     "&nbsp;&nbsp;SHA-1: <b>$sha1</b><br>" +
-                    "5. Hier auf <b>Mit Google anmelden</b> tippen. Google warnt „App nicht überprüft“, weil es deine eigene App ist: " +
-                    "<i>Erweitert → Weiter</i>.<br><br>" +
-                    "Im Testmodus fragt Google eventuell alle 7 Tage neu nach der Freigabe.",
+                    "6. Hier <b>Mit Google anmelden</b>. Google warnt „App nicht überprüft“, weil es deine eigene App ist: " +
+                    "<i>Erweitert → Zu El Jefe wechseln</i>, dann Gmail erlauben.<br><br>" +
+                    "Hakt etwas, zeigt <b>Verbindung testen</b>, welcher Schritt fehlt.",
                 android.text.Html.FROM_HTML_MODE_COMPACT,
             )
         })
-        val copy = button("Paketname + SHA-1 kopieren", false) {
+        fun extra(label: String, onClick: () -> Unit) = button(label, false, onClick).also {
+            it.minHeight = dp(44); it.setPadding(dp(14), dp(10), dp(14), dp(10)); it.textSize = 14f
+            box.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        }
+        extra("Verbindung testen") { runGmailCheck() }
+        extra("Paketname + SHA-1 kopieren") {
             getSystemService(android.content.ClipboardManager::class.java)
                 .setPrimaryClip(android.content.ClipData.newPlainText("El Jefe", "Paketname: $packageName\nSHA-1: $sha1"))
             toast("Kopiert")
         }
-        box.addView(copy, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)).apply { topMargin = dp(10) })
-        val pwButton = button("Stattdessen App-Passwort benutzen", false) {}
-        box.addView(pwButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)).apply { topMargin = dp(6) })
+        if (googleMail.connected) extra("Anderes Google-Konto wählen") { googleMail.forgetAccount(); googleSignIn() }
+        val pwButton = extra(if (gmail.configured) "App-Passwort ändern" else "App-Passwort als Ersatz einrichten") {}
 
         val b = AlertDialog.Builder(this)
             .setTitle("Gmail")
@@ -833,11 +864,39 @@ class MainActivity : Activity() {
             .setNegativeButton("Schließen", null)
         if (googleMail.connected || gmail.configured) b.setNeutralButton("Trennen") { _, _ ->
             googleMail.disconnect(); gmail.forget()
-            toast("Gmail getrennt. Die Freigabe kannst du unter myaccount.google.com → Sicherheit widerrufen.")
+            toast("Gmail getrennt und die Freigabe bei Google zurückgenommen.")
         }
         val dlg = b.create()
         pwButton.setOnClickListener { dlg.dismiss(); showAppPasswordSetup(then) }
         dlg.show()
+    }
+
+    /** Prüft den Google-Zugang Schritt für Schritt und zeigt ✅/❌ mit dem, was zu tun ist. */
+    private fun runGmailCheck() {
+        val dlg = AlertDialog.Builder(this).setTitle("Verbindung testen").setMessage("Prüfe …")
+            .setPositiveButton("OK", null).show()
+        scope.launch {
+            val checks = withContext(Dispatchers.IO) { runCatching { googleMail.diagnose() }.getOrElse { listOf(Check("Prüfung", false, it.message ?: "Fehler")) } }
+            val imap = if (gmail.configured) withContext(Dispatchers.IO) { gmail.test() } else null
+            val text = buildString {
+                checks.forEach { c -> append(when (c.ok) { true -> "✅ "; false -> "❌ "; null -> "⚠️ " }).append(c.step).append(": ").append(c.detail).append("\n\n") }
+                if (gmail.configured) append(if (imap == null) "✅ App-Passwort (Ersatz): klappt\n" else "❌ App-Passwort (Ersatz): $imap\n")
+                if (checks.all { it.ok == true }) append("\nAlles in Ordnung.")
+            }.trim()
+            dlg.dismiss()
+            val fix = checks.firstOrNull { it.ok != true }
+            val result = AlertDialog.Builder(this@MainActivity).setTitle("Verbindung testen").setMessage(text)
+                .setPositiveButton("OK", null)
+            when {
+                fix?.fixUrl != null -> result.setNeutralButton("Beheben") { _, _ ->
+                    stayAwakeOnce = true
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fix.fixUrl)))
+                }
+                fix != null && fix.step == "Anmeldung" && fix.ok == null ->
+                    result.setNeutralButton("Anmelden") { _, _ -> googleSignIn() }
+            }
+            result.show()
+        }
     }
 
     private fun googleSignIn() {
