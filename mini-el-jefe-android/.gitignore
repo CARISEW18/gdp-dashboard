@@ -5,3 +5,6 @@ local.properties
 .idea/
 *.iml
 .kotlin/
+
+# Signatur-Schlüssel erst einchecken, wenn das Repo privat ist (dann diese Zeile entfernen).
+signing/*.keystore

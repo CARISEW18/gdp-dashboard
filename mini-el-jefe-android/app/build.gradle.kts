@@ -3,8 +3,23 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Gemeinsamer Signatur-Schlüssel: Liegt er im Repo (nur in einem privaten Repo!), signiert jede Build-Maschine
+// gleich. Dann lässt sich jede neue Version über die alte installieren, und der SHA-1 bei Google bleibt gültig.
+val sharedKey = rootProject.file("signing/eljefe.keystore")
+
 android {
     namespace = "com.eljefe.mini"
+
+    signingConfigs {
+        getByName("debug") {
+            if (sharedKey.exists()) {
+                storeFile = sharedKey
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
     compileSdk = 36
     buildToolsVersion = "36.0.0"
 
