@@ -55,5 +55,17 @@ class UiTest {
         assertTrue(awakeViews.filterIsInstance<TextView>().any { it.text.contains("Wecker & Timer") })
         assertEquals(View.GONE, code.rootView.let { (code.parent as View).visibility })
         shot(root, "2-wach-hilfe")
+
+        // KI-Fenster und Gmail-Fenster öffnen ohne Absturz
+        for ((label, name) in listOf("KI-Modell" to "3-ki-modell", "Gmail" to "4-gmail")) {
+            val btn = all(root).filterIsInstance<android.widget.Button>().first { it.text == label }
+            btn.performClick()
+            ShadowLooper.idleMainLooper()
+            val dlg = org.robolectric.shadows.ShadowDialog.getLatestDialog() as android.app.AlertDialog
+            assertTrue(dlg.isShowing)
+            shot(dlg.window!!.decorView, name)
+            dlg.dismiss()
+            ShadowLooper.idleMainLooper()
+        }
     }
 }

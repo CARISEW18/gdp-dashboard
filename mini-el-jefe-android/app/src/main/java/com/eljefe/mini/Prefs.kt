@@ -29,6 +29,18 @@ class Prefs(context: Context) {
         get() = sp.getString("model_name", "")!!
         set(v) = sp.edit().putString("model_name", v).apply()
 
+    var pendingRepo: String
+        get() = sp.getString("pending_repo", "")!!
+        set(v) = sp.edit().putString("pending_repo", v).apply()
+
+    var pendingFile: String
+        get() = sp.getString("pending_file", "")!!
+        set(v) = sp.edit().putString("pending_file", v).apply()
+
+    var pendingSize: Long
+        get() = sp.getLong("pending_size", 0)
+        set(v) = sp.edit().putLong("pending_size", v).apply()
+
     companion object {
         const val DEFAULT_CODE = "El Jefe"
     }

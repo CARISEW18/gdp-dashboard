@@ -2,7 +2,7 @@ package com.eljefe.mini
 
 /** Kopfdaten einer Mail, mehr braucht die Sortierung nicht (der Inhalt wird nicht geladen). */
 data class MailInfo(
-    val id: Long,
+    val id: String,
     val fromName: String,
     val fromAddress: String,
     val subject: String,
@@ -10,6 +10,9 @@ data class MailInfo(
     val bulk: Boolean,
     val unread: Boolean,
     val receivedMillis: Long,
+    /** Nur bei Anmeldung mit Google-Konto: Gmails eigene Labels (z. B. CATEGORY_PROMOTIONS). */
+    val gmailLabels: Set<String> = emptySet(),
+    val snippet: String = "",
 )
 
 enum class MailCategory(val label: String, val archiveByDefault: Boolean) {
@@ -76,10 +79,15 @@ object MailRules {
         val domain = from.substringAfter('@')
         val robot = ROBOT.containsMatchIn(from) || m.listUnsubscribe || m.bulk
 
+        val promo = "CATEGORY_PROMOTIONS" in m.gmailLabels
         if (SOCIAL_DOMAINS.any { domain == it || domain.endsWith(".$it") }) return MailCategory.SOCIAL
         if (SECURITY.containsMatchIn(subject)) return MailCategory.SECURITY
-        if (BILLS.containsMatchIn(subject) && !ADS.containsMatchIn(subject)) return MailCategory.BILLS
-        if (ORDERS.containsMatchIn(subject) && !(m.listUnsubscribe && ADS.containsMatchIn(subject))) return MailCategory.ORDERS
+        if (BILLS.containsMatchIn(subject) && !ADS.containsMatchIn(subject) && !promo) return MailCategory.BILLS
+        if (ORDERS.containsMatchIn(subject) && !(m.listUnsubscribe && ADS.containsMatchIn(subject)) && !promo) return MailCategory.ORDERS
+        // Gmails eigene Sortierung (nur mit Google-Konto) als starker Hinweis
+        if ("CATEGORY_SOCIAL" in m.gmailLabels) return MailCategory.SOCIAL
+        if (promo) return MailCategory.ADS
+        if ("CATEGORY_FORUMS" in m.gmailLabels) return MailCategory.NEWSLETTER
         if (!robot && PERSONAL_DOMAINS.any { domain == it }) {
             return if (IMPORTANT.containsMatchIn(subject)) MailCategory.IMPORTANT else MailCategory.PERSONAL
         }

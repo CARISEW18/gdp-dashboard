@@ -119,7 +119,7 @@ class RouterTest {
 
 class MailRulesTest {
     private fun m(from: String, subject: String, unsub: Boolean = false, name: String = "X") =
-        MailInfo(1, name, from, subject, unsub, false, true, 0)
+        MailInfo("1", name, from, subject, unsub, false, true, 0)
 
     @Test fun categories() {
         assertEquals(MailCategory.BILLS, MailRules.classify(m("rechnung@telekom.de", "Ihre Rechnung für Dezember")))

@@ -12,8 +12,8 @@ android {
         applicationId = "com.eljefe.mini"
         minSdk = 33
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         // The S26 Ultra is arm64; the other ABIs would only make the APK bigger.
         ndk { abiFilters += listOf("arm64-v8a") }
     }
@@ -45,6 +45,7 @@ dependencies {
     implementation("org.jsoup:jsoup:1.21.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.google.mediapipe:tasks-genai:0.10.35")
+    implementation("com.google.android.gms:play-services-auth:21.6.0")
     implementation("com.sun.mail:android-mail:1.6.8")
     implementation("com.sun.mail:android-activation:1.6.8")
     testImplementation("junit:junit:4.13.2")

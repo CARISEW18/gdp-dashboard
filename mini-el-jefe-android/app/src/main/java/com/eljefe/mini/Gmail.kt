@@ -29,11 +29,12 @@ import javax.mail.search.ReceivedDateTerm
  * Die Zugangsdaten liegen verschlüsselt im Android-Schlüsselspeicher des Handys
  * und gehen nur an imap.gmail.com.
  */
-class Gmail(private val context: Context) {
+class Gmail(private val context: Context) : MailBackend {
 
     private val sp = context.getSharedPreferences("gmail", Context.MODE_PRIVATE)
 
     val address: String? get() = sp.getString("address", null)
+    override val accountLabel: String get() = address ?: "Gmail"
     val configured: Boolean get() = address != null && sp.getString("pw", null) != null
 
     fun save(address: String, appPassword: String) {
@@ -68,12 +69,8 @@ class Gmail(private val context: Context) {
         "Keine Verbindung zu Gmail: ${e.message ?: e.javaClass.simpleName}"
     }
 
-    data class Plan(val mails: List<Pair<MailInfo, MailCategory>>) {
-        fun byCategory() = mails.groupBy { it.second }.toSortedMap(compareBy { it.ordinal })
-    }
-
     /** Liest die Kopfzeilen der Mails im Posteingang der letzten [days] Tage (ändert nichts). */
-    fun plan(days: Int = 14, max: Int = 200, ai: ((MailInfo) -> MailCategory?)? = null): Plan {
+    override fun plan(days: Int, max: Int, ai: ((MailInfo) -> MailCategory?)?): MailPlan {
         val store = connect()
         try {
             val inbox = store.getFolder("INBOX") as IMAPFolder
@@ -90,7 +87,7 @@ class Gmail(private val context: Context) {
                 m to cat
             }
             inbox.close(false)
-            return Plan(list.sortedByDescending { it.first.receivedMillis })
+            return MailPlan(list.sortedByDescending { it.first.receivedMillis })
         } finally {
             store.close()
         }
@@ -100,7 +97,7 @@ class Gmail(private val context: Context) {
      * Setzt die Labels „El Jefe/…“ und nimmt die gewählten Kategorien aus dem Posteingang
      * (Archivieren, nicht Löschen: Die Mails bleiben unter „Alle Nachrichten“).
      */
-    fun apply(plan: Plan, archive: Set<MailCategory>, progress: (String) -> Unit): String {
+    override fun apply(plan: MailPlan, archive: Set<MailCategory>, progress: (String) -> Unit): String {
         val store = connect()
         try {
             val inbox = store.getFolder("INBOX") as IMAPFolder
@@ -109,7 +106,7 @@ class Gmail(private val context: Context) {
             var labelled = 0
             var archived = 0
             for ((cat, entries) in plan.byCategory()) {
-                val msgs = entries.mapNotNull { inbox.getMessageByUID(it.first.id) }.toTypedArray()
+                val msgs = entries.mapNotNull { inbox.getMessageByUID(it.first.id.toLong()) }.toTypedArray()
                 if (msgs.isEmpty()) continue
                 progress("${cat.label}: ${msgs.size}")
                 val label = store.getFolder(cat.gmailLabel)
@@ -130,7 +127,7 @@ class Gmail(private val context: Context) {
     }
 
     /** Ungelesene Mails im Posteingang (nur Kopfzeilen). */
-    fun unread(max: Int = 15): Pair<Int, List<MailInfo>> {
+    override fun unread(max: Int): Pair<Int, List<MailInfo>> {
         val store = connect()
         try {
             val inbox = store.getFolder("INBOX") as IMAPFolder
@@ -158,7 +155,7 @@ class Gmail(private val context: Context) {
         val from = (m.from?.firstOrNull() as? InternetAddress)
         val precedence = m.getHeader("Precedence")?.firstOrNull()?.lowercase() ?: ""
         return MailInfo(
-            id = folder.getUID(m),
+            id = folder.getUID(m).toString(),
             fromName = from?.personal ?: from?.address ?: "?",
             fromAddress = from?.address ?: "",
             subject = m.subject ?: "(kein Betreff)",

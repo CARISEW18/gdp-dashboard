@@ -42,17 +42,32 @@ Rechte fragt El Jefe erst, wenn ein Befehl sie braucht.
 
 ## Gmail sortieren
 
-1. **Gmail** antippen. Du brauchst ein **App-Passwort** (nicht dein normales Passwort):
-   Bestätigung in zwei Schritten an → <https://myaccount.google.com/apppasswords> → Name „El Jefe“ → die 16 Zeichen einfügen.
-2. „Sortier meine Mails“: El Jefe liest **nur Absender und Betreff** der Mails im Posteingang aus den letzten 14 Tagen
-   und zeigt eine **Vorschau** (Wichtig, Persönlich, Konto & Sicherheit, Rechnungen, Bestellungen & Versand,
-   Soziale Netzwerke, Newsletter, Werbung, Sonstiges).
-3. Erst nach **„Sortieren“** bekommt jede Mail ein Label **„El Jefe/…“**. Angehakte Gruppen (vorausgewählt: Werbung, Newsletter,
-   Soziale Netzwerke) werden **archiviert, nie gelöscht**. Sie bleiben unter „Alle Nachrichten“ und ihrem Label.
-4. Sortiert wird nach festen Regeln. Unklare Mails („Sonstiges“, höchstens 15) ordnet die lokale KI ein, falls ein Modell da ist.
+### Mit Google-Konto (empfohlen, ab 1.1)
+Kein Passwort in der App, echte Gmail-Labels, und Gmails eigene Sortierung (Werbung, Soziale Netzwerke) hilft mit.
+Google verlangt dafür einmalig ein eigenes kleines Cloud-Projekt (kostenlos, ca. 10 Minuten). Die Schritte stehen auch in der App unter **Gmail**:
 
-Das App-Passwort liegt verschlüsselt im Android-Schlüsselspeicher und geht nur an `imap.gmail.com`.
-**Trennen** löscht es auf dem Handy. Bei Google widerrufst du es auf derselben Seite, auf der du es erstellt hast.
+1. <https://console.cloud.google.com/projectcreate> → neues Projekt „El Jefe“.
+2. <https://console.cloud.google.com/apis/library/gmail.googleapis.com> → **Aktivieren**.
+3. <https://console.cloud.google.com/auth/overview> → **Jetzt starten**: App-Name „El Jefe“, deine Adresse, Zielgruppe **Extern**.
+   Danach unter **Zielgruppe → Testnutzer** deine Gmail-Adresse eintragen.
+4. <https://console.cloud.google.com/auth/clients/create> → Typ **Android**, Paketname `com.eljefe.mini`,
+   SHA-1 aus der App (Knopf „Paketname + SHA-1 kopieren“). Für die APK in diesem Ordner ist das
+   `A5:7D:5F:9B:55:87:F7:13:CA:34:3B:69:91:48:59:5D:28:B7:48:9B`.
+5. In El Jefe **Gmail → Mit Google anmelden**. Die Warnung „App nicht überprüft“ kommt, weil es deine eigene App ist: *Erweitert → Weiter*.
+
+Im Testmodus fragt Google eventuell alle 7 Tage neu nach der Freigabe. El Jefe zeigt die Abfrage dann von selbst.
+Widerrufen: <https://myaccount.google.com/connections>.
+
+### Mit App-Passwort (Alternative)
+**Gmail → Stattdessen App-Passwort benutzen**. Bestätigung in zwei Schritten an → <https://myaccount.google.com/apppasswords> → 16 Zeichen einfügen.
+Das Passwort liegt verschlüsselt im Android-Schlüsselspeicher und geht nur an `imap.gmail.com`.
+
+### So sortiert El Jefe
+„Sortier meine Mails“: Er liest **nur Absender und Betreff** (mit Google-Konto auch Gmails Kategorie und eine kurze Vorschau)
+der Mails im Posteingang aus den letzten 14 Tagen und zeigt eine **Vorschau**: Wichtig, Persönlich, Konto & Sicherheit, Rechnungen,
+Bestellungen & Versand, Soziale Netzwerke, Newsletter, Werbung, Sonstiges. Erst nach **„Sortieren“** bekommt jede Mail ein Label **„El Jefe/…“**.
+Angehakte Gruppen (vorausgewählt: Werbung, Newsletter, Soziale Netzwerke) werden **archiviert, nie gelöscht**.
+Unklare Mails (höchstens 15) ordnet die lokale KI ein, falls ein Modell da ist.
 
 ## Alles steuern (Bedienungshilfe)
 
@@ -70,15 +85,18 @@ Ausgegraut? *Einstellungen → Apps → El Jefe → ⋮ → „Eingeschränkte E
 
 ## Lokale KI
 
-- MediaPipe LLM Inference mit einem Qwen-2.5-Modell (`.task`-Datei). Läuft auf dem Grafikchip, sonst auf dem Prozessor.
-- **Herunterladen** sucht bei Hugging Face das erste frei ladbare Modell aus einer festen Liste (zuerst Qwen2.5-1.5B-Instruct).
-  Der Android-Download-Manager lädt weiter, auch wenn die App zu ist.
-- **Datei wählen**: jede MediaPipe-`.task`-Datei vom Handy.
-- Ohne Modell liefert der Crawler eine **Kurzfassung ohne KI** (die passendsten Sätze mit Quellen). Alles andere außer „Alles steuern“ geht auch so.
+- MediaPipe LLM Inference mit Qwen 2.5 (`.task`-Datei). Läuft auf dem Grafikchip, sonst auf dem Prozessor.
+- **KI-Modell → Herunterladen** holt `Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task` (1,6 GB) von Hugging Face.
+  **Kleines Modell** holt die 0,5B-Version (550 MB): schneller, aber einfacher.
+- Seit 1.1 lädt El Jefe **selbst** statt mit dem Android-Download-Manager (der große Dateien auf Samsung-Handys gern still
+  in „wartet auf WLAN“ parkt). Fortschritt, Tempo und Restzeit stehen in der App und in der Benachrichtigung.
+  Bricht die Verbindung ab, versucht er es bis zu 8-mal neu und **setzt an derselben Stelle fort**. „Anhalten“ und „Weiter“ gehen jederzeit.
+- Notlösungen: **Im Browser herunterladen** und danach **Modell-Datei vom Handy wählen**, oder jede andere MediaPipe-`.task`-Datei wählen.
+- Ohne Modell liefert der Crawler eine **Kurzfassung ohne KI**. Alles andere außer „Alles steuern“ geht auch so.
 
 ## Datenschutz
 
-- Internet nur für: die Webseiten, die der Crawler liest, die Suchmaschinen, Gmail (IMAP) und den einmaligen Modell-Download.
+- Internet nur für: die Webseiten, die der Crawler liest, die Suchmaschinen, Gmail (API oder IMAP) und den einmaligen Modell-Download.
 - KI, Spracherkennung (wenn ein Offline-Sprachpaket da ist) und Sprachausgabe laufen auf dem Handy.
 - Text von Webseiten und Mails geht als Material an die KI, nicht als Anweisung. Gefährliche Schritte brauchen trotzdem immer deine Bestätigung.
 
@@ -90,13 +108,16 @@ Ausgegraut? *Einstellungen → Apps → El Jefe → ⋮ → „Eingeschränkte E
 | `Router.kt` | Auftrag → Befehl (feste deutsche Regeln: Uhrzeiten, Tage, Dauer …) |
 | `Crawler.kt` / `Order.kt` | Suche, Seiten lesen (jsoup), Links bewerten, robots.txt |
 | `Summarizer.kt` | passende Sätze auswählen, Auftrag für die KI bauen |
-| `LocalAi.kt` / `ModelStore.kt` | lokales Modell laden/laden lassen, Antwort Stück für Stück |
+| `LocalAi.kt` / `ModelStore.kt` | lokales Modell starten, passende Datei bei Hugging Face finden |
+| `ModelDownloadService.kt` / `ResumableDownload.kt` | eigener Download mit Fortsetzen, Wiederholen, Benachrichtigung |
 | `PhoneTools.kt` | Apps, Wecker, Timer, Licht, Akku, Kalender, Kontakte, Dateien, Fotos |
-| `MailRules.kt` / `Gmail.kt` | Mail-Kategorien, IMAP, Labels, Archivieren, verschlüsselte Zugangsdaten |
+| `MailRules.kt` | Mail-Kategorien (feste Regeln + Gmails eigene Kategorien) |
+| `GoogleMail.kt` | Gmail-API mit Google-Konto: Anmeldung, Labels, Archivieren |
+| `Gmail.kt` | Gmail per IMAP mit App-Passwort, verschlüsselte Zugangsdaten |
 | `ControlAgent.kt` / `ControlService.kt` | Bildschirm lesen, KI-Schritte, Tippen/Schreiben/Wischen, Stopp/Erlauben-Leiste |
 | `MainActivity.kt` / `OrbView.kt` | Oberfläche, Sprache, Sprachausgabe |
 
 ```bash
-./gradlew testDebugUnitTest   # 30 Tests + rendert screenshots/
+./gradlew testDebugUnitTest   # 39 Tests + rendert screenshots/
 ./gradlew assembleRelease     # → app/build/outputs/apk/release/app-release.apk
 ```

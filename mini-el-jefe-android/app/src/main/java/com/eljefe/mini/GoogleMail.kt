@@ -1,0 +1,263 @@
+package com.eljefe.mini
+
+import android.app.Activity
+import android.content.Context
+import android.content.pm.PackageManager
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Tasks
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+
+/** Gemeinsame Schnittstelle für Gmail über Google-Konto (API) oder über App-Passwort (IMAP). */
+interface MailBackend {
+    val accountLabel: String
+    fun plan(days: Int = 14, max: Int = 200, ai: ((MailInfo) -> MailCategory?)? = null): MailPlan
+    fun apply(plan: MailPlan, archive: Set<MailCategory>, progress: (String) -> Unit): String
+    fun unread(max: Int = 15): Pair<Int, List<MailInfo>>
+}
+
+data class MailPlan(val mails: List<Pair<MailInfo, MailCategory>>) {
+    fun byCategory() = mails.groupBy { it.second }.toSortedMap(compareBy { it.ordinal })
+}
+
+class NeedsGoogleConsent(val result: AuthorizationResult) : Exception("Google-Freigabe nötig")
+
+/**
+ * Gmail über dein Google-Konto: Anmeldung mit der Google-Kontoauswahl des Handys,
+ * danach spricht El Jefe direkt mit der Gmail-API. Kein Passwort in der App.
+ * Voraussetzung (einmalig): ein eigenes kleines Google-Cloud-Projekt mit Gmail-API
+ * und einem Android-Client für diese App (Anleitung in der App).
+ */
+class GoogleMail(private val context: Context) : MailBackend {
+
+    private val sp = context.getSharedPreferences("google_mail", Context.MODE_PRIVATE)
+
+    var connectedAddress: String?
+        get() = sp.getString("address", null)
+        private set(v) = sp.edit().putString("address", v).apply()
+
+    val connected: Boolean get() = connectedAddress != null
+    override val accountLabel: String get() = connectedAddress ?: "Google-Konto"
+
+    fun disconnect() {
+        // Die Freigabe selbst widerrufst du unter myaccount.google.com → Sicherheit → Drittanbieter-Apps.
+        sp.edit().clear().apply()
+    }
+
+    private fun request() = AuthorizationRequest.builder()
+        .setRequestedScopes(listOf(Scope(SCOPE)))
+        .build()
+
+    /** Startet die Anmeldung. Zeigt Google eine Auswahl/Zustimmung, muss die Activity sie anzeigen. */
+    fun startSignIn(activity: Activity, onToken: (String) -> Unit, onError: (String) -> Unit) {
+        Identity.getAuthorizationClient(activity).authorize(request())
+            .addOnSuccessListener { r ->
+                val pi = r.pendingIntent
+                if (r.hasResolution() && pi != null) {
+                    activity.startIntentSenderForResult(pi.intentSender, REQ_GOOGLE, null, 0, 0, 0, null)
+                } else r.accessToken?.let(onToken) ?: onError("Google hat keinen Zugang geliefert.")
+            }
+            .addOnFailureListener { e -> onError(explain(e)) }
+    }
+
+    /** Ergebnis der Google-Zustimmung (aus onActivityResult). */
+    fun finishSignIn(activity: Activity, data: android.content.Intent?): String =
+        Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data).accessToken
+            ?: error("Google hat keinen Zugang geliefert.")
+
+    /** Nach der Anmeldung: Adresse holen und merken. Läuft im Hintergrund. */
+    fun completeConnection(token: String): String {
+        val profile = JSONObject(http("GET", "$BASE/profile", token))
+        val address = profile.getString("emailAddress")
+        connectedAddress = address
+        return address
+    }
+
+    /** Frischer Zugangsschlüssel ohne Rückfrage (Google merkt sich die Freigabe). Hintergrund-Thread. */
+    private fun token(): String {
+        val r = try {
+            Tasks.await(Identity.getAuthorizationClient(context).authorize(request()))
+        } catch (e: Exception) {
+            throw IllegalStateException(explain(e.cause ?: e))
+        }
+        if (r.hasResolution()) throw NeedsGoogleConsent(r)
+        return r.accessToken ?: error("Kein Zugang von Google")
+    }
+
+    // ---------- Gmail-API ----------
+
+    override fun plan(days: Int, max: Int, ai: ((MailInfo) -> MailCategory?)?): MailPlan {
+        val t = token()
+        val ids = listIds(t, "in:inbox newer_than:${days}d", max)
+        val infos = fetchAll(t, ids)
+        val list = infos.map { m ->
+            var cat = MailRules.classify(m)
+            if (cat == MailCategory.OTHER && ai != null) cat = ai(m) ?: cat
+            m to cat
+        }
+        return MailPlan(list.sortedByDescending { it.first.receivedMillis })
+    }
+
+    override fun apply(plan: MailPlan, archive: Set<MailCategory>, progress: (String) -> Unit): String {
+        val t = token()
+        val labels = labelIds(t)
+        var labelled = 0
+        var archived = 0
+        for ((cat, entries) in plan.byCategory()) {
+            val ids = entries.map { it.first.id }
+            if (ids.isEmpty()) continue
+            progress("${cat.label}: ${ids.size}")
+            val labelId = labels[cat.gmailLabel] ?: createLabel(t, cat.gmailLabel)
+            for (chunk in ids.chunked(500)) {
+                val body = JSONObject()
+                    .put("ids", JSONArray(chunk))
+                    .put("addLabelIds", JSONArray(listOf(labelId)))
+                if (cat in archive) body.put("removeLabelIds", JSONArray(listOf("INBOX")))
+                http("POST", "$BASE/messages/batchModify", t, body.toString())
+            }
+            labelled += ids.size
+            if (cat in archive) archived += ids.size
+        }
+        return "$labelled Mails einsortiert, $archived aus dem Posteingang genommen."
+    }
+
+    override fun unread(max: Int): Pair<Int, List<MailInfo>> {
+        val t = token()
+        val res = JSONObject(http("GET", "$BASE/messages?maxResults=$max&q=" + enc("is:unread in:inbox"), t))
+        val ids = res.optJSONArray("messages")?.let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("id") } }.orEmpty()
+        val count = res.optInt("resultSizeEstimate", ids.size)
+        return count to fetchAll(t, ids).sortedByDescending { it.receivedMillis }
+    }
+
+    private fun listIds(t: String, q: String, max: Int): List<String> {
+        val ids = mutableListOf<String>()
+        var page: String? = null
+        do {
+            val url = "$BASE/messages?maxResults=${minOf(100, max - ids.size)}&q=${enc(q)}" + (page?.let { "&pageToken=$it" } ?: "")
+            val res = JSONObject(http("GET", url, t))
+            res.optJSONArray("messages")?.let { a -> for (i in 0 until a.length()) ids += a.getJSONObject(i).getString("id") }
+            page = res.optString("nextPageToken").ifBlank { null }
+        } while (page != null && ids.size < max)
+        return ids
+    }
+
+    /** Kopfzeilen vieler Mails parallel holen (8 gleichzeitig, schont Googles Limits). */
+    private fun fetchAll(t: String, ids: List<String>): List<MailInfo> = runBlocking(Dispatchers.IO) {
+        val gate = Semaphore(8)
+        ids.map { id -> async { gate.withPermit { runCatching { fetch(t, id) }.getOrNull() } } }.awaitAll().filterNotNull()
+    }
+
+    private fun fetch(t: String, id: String): MailInfo {
+        val headers = listOf("From", "Subject", "List-Unsubscribe", "Precedence", "List-Id")
+        val url = "$BASE/messages/$id?format=metadata" + headers.joinToString("") { "&metadataHeaders=$it" }
+        return parseMessage(JSONObject(http("GET", url, t)))
+    }
+
+    private fun labelIds(t: String): Map<String, String> {
+        val a = JSONObject(http("GET", "$BASE/labels", t)).optJSONArray("labels") ?: return emptyMap()
+        return (0 until a.length()).associate { a.getJSONObject(it).let { l -> l.getString("name") to l.getString("id") } }
+    }
+
+    private fun createLabel(t: String, name: String): String {
+        val body = JSONObject().put("name", name).put("labelListVisibility", "labelShow").put("messageListVisibility", "show")
+        return JSONObject(http("POST", "$BASE/labels", t, body.toString())).getString("id")
+    }
+
+    private fun http(method: String, url: String, token: String, body: String? = null): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.requestMethod = method
+        c.connectTimeout = 15_000
+        c.readTimeout = 30_000
+        c.setRequestProperty("Authorization", "Bearer $token")
+        c.setRequestProperty("Accept", "application/json")
+        if (body != null) {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            c.outputStream.use { it.write(body.toByteArray()) }
+        }
+        val code = c.responseCode
+        val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
+        if (code !in 200..299) throw IllegalStateException(apiError(code, text))
+        return text
+    }
+
+    companion object {
+        const val SCOPE = "https://www.googleapis.com/auth/gmail.modify"
+        const val REQ_GOOGLE = 41
+        private const val BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
+
+        private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+        /** Wandelt eine Antwort der Gmail-API (format=metadata) in [MailInfo]. */
+        fun parseMessage(o: JSONObject): MailInfo {
+            val hs = o.optJSONObject("payload")?.optJSONArray("headers") ?: JSONArray()
+            val h = (0 until hs.length()).associate { hs.getJSONObject(it).let { x -> x.getString("name").lowercase() to x.getString("value") } }
+            val (name, address) = splitFrom(h["from"].orEmpty())
+            val labels = o.optJSONArray("labelIds")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+            val precedence = h["precedence"]?.lowercase().orEmpty()
+            return MailInfo(
+                id = o.getString("id"),
+                fromName = name,
+                fromAddress = address,
+                subject = h["subject"]?.ifBlank { null } ?: "(kein Betreff)",
+                listUnsubscribe = h.containsKey("list-unsubscribe"),
+                bulk = precedence == "bulk" || precedence == "list" || h.containsKey("list-id"),
+                unread = "UNREAD" in labels,
+                receivedMillis = o.optString("internalDate").toLongOrNull() ?: 0L,
+                gmailLabels = labels.toSet(),
+                snippet = android.text.Html.fromHtml(o.optString("snippet"), 0).toString().take(200),
+            )
+        }
+
+        /** "Max Muster <max@x.de>" → ("Max Muster", "max@x.de") */
+        fun splitFrom(from: String): Pair<String, String> {
+            val m = Regex("""^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$""").find(from)
+            return if (m != null) (m.groupValues[1].ifBlank { m.groupValues[2] } to m.groupValues[2].trim())
+            else (from.trim() to from.trim())
+        }
+
+        fun apiError(code: Int, body: String): String {
+            val msg = runCatching { JSONObject(body).getJSONObject("error").getString("message") }.getOrNull().orEmpty()
+            return when {
+                code == 401 -> "Google-Anmeldung abgelaufen. Bitte unter „Gmail“ neu anmelden."
+                code == 403 && (msg.contains("has not been used", true) || msg.contains("is disabled", true)) ->
+                    "Die Gmail-API ist in deinem Google-Cloud-Projekt noch nicht aktiviert (Schritt 2 der Anleitung)."
+                code == 403 -> "Google verweigert den Zugriff: $msg"
+                code == 429 -> "Zu viele Anfragen an Gmail. Bitte gleich nochmal."
+                else -> "Gmail-Fehler $code: ${msg.ifBlank { body.take(120) }}"
+            }
+        }
+
+        fun explain(e: Throwable): String {
+            val api = e as? ApiException ?: e.cause as? ApiException
+            return when (api?.statusCode) {
+                10 -> "Google kennt diese App noch nicht. Prüf in deinem Cloud-Projekt den Android-Client: Paketname com.eljefe.mini und der SHA-1 aus der Anleitung. Nach dem Anlegen kann es ein paar Minuten dauern."
+                16 -> "Anmeldung abgebrochen."
+                7 -> "Keine Internetverbindung."
+                null -> e.message ?: e.javaClass.simpleName
+                else -> "Google-Anmeldung fehlgeschlagen (Code ${api.statusCode}): ${api.message}"
+            }
+        }
+
+        /** SHA-1 des Signatur-Zertifikats dieser App, so wie Google es im Android-Client erwartet. */
+        fun signingSha1(context: Context): String {
+            val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val cert = info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray() ?: return "?"
+            return MessageDigest.getInstance("SHA-1").digest(cert).joinToString(":") { "%02X".format(it) }
+        }
+    }
+}

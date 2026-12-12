@@ -1,0 +1,206 @@
+package com.eljefe.mini
+
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.random.Random
+
+/** Winziger HTTP-Server zum Testen (nur das Nötigste: GET, Header, Antwort, Verbindung kappen). */
+class MiniServer(private val handler: (path: String, headers: Map<String, String>, out: java.io.OutputStream) -> Unit) {
+    private val socket = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+    val port get() = socket.localPort
+    @Volatile private var running = true
+    private val thread = Thread {
+        while (running) {
+            val c = try { socket.accept() } catch (_: Exception) { break }
+            Thread {
+                c.use { conn ->
+                    val reader = conn.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    val requestLine = reader.readLine() ?: return@use
+                    val headers = mutableMapOf<String, String>()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        headers[line.substringBefore(':').trim().lowercase()] = line.substringAfter(':').trim()
+                    }
+                    try { handler(requestLine.split(' ')[1], headers, conn.getOutputStream()) } catch (_: Exception) {}
+                }
+            }.start()
+        }
+    }.apply { isDaemon = true; start() }
+
+    fun stop() { running = false; socket.close() }
+
+    companion object {
+        fun head(out: java.io.OutputStream, status: String, vararg h: Pair<String, String>) {
+            val sb = StringBuilder("HTTP/1.1 $status\r\n")
+            h.forEach { (k, v) -> sb.append("$k: $v\r\n") }
+            sb.append("Connection: close\r\n\r\n")
+            out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+        }
+    }
+}
+
+/** Simulierter Hugging-Face-Server: Weiterleitung zum CDN, Range-Anfragen, Verbindungsabbrüche. */
+class DownloadTest {
+    private val content = Random(42).nextBytes(3_000_000)
+    private lateinit var server: MiniServer
+    private val requests = AtomicInteger()
+    private val ranges = mutableListOf<String?>()
+    @Volatile private var dropFirst = true
+    @Volatile private var supportRange = true
+    @Volatile private var dropEvery = false
+    private lateinit var dir: File
+
+    @Before fun setUp() {
+        dir = createTempDirectory()
+        server = MiniServer { path, headers, out ->
+            when {
+                path.startsWith("/resolve") -> MiniServer.head(out, "302 Found", "Location" to "/cdn/model.task?sig=abc", "Content-Length" to "0")
+                path.startsWith("/missing") -> MiniServer.head(out, "404 Not Found", "Content-Length" to "0")
+                path.startsWith("/cdn/") -> {
+                    val n = requests.incrementAndGet()
+                    val range = headers["range"]
+                    synchronized(ranges) { ranges += range }
+                    val from = if (supportRange && range != null) range.removePrefix("bytes=").removeSuffix("-").toInt() else 0
+                    val body = content.copyOfRange(from, content.size)
+                    if (from > 0) MiniServer.head(out, "206 Partial Content", "Content-Length" to "${body.size}",
+                        "Content-Range" to "bytes $from-${content.size - 1}/${content.size}")
+                    else MiniServer.head(out, "200 OK", "Content-Length" to "${body.size}")
+                    if ((dropFirst && n == 1) || dropEvery) {
+                        out.write(body, 0, minOf(body.size, 1_000_000)); out.flush() // dann Verbindung weg
+                    } else {
+                        out.write(body); out.flush()
+                    }
+                }
+                else -> MiniServer.head(out, "400 Bad Request", "Content-Length" to "0")
+            }
+        }
+    }
+
+    @After fun tearDown() { server.stop(); dir.deleteRecursively() }
+
+    private fun url(path: String) = "http://127.0.0.1:${server.port}$path"
+
+    private fun downloader(cancelAfter: Long = Long.MAX_VALUE, done: (Long) -> Unit = {}): ResumableDownload {
+        var seen = 0L
+        return ResumableDownload(
+            userAgent = "test",
+            isCancelled = { seen >= cancelAfter },
+            onProgress = { d, _, _ -> seen = d; done(d) },
+            sleep = {},
+            maxAttempts = 4,
+            readTimeout = 5_000,
+        )
+    }
+
+    @Test fun redirectDropAndResume() {
+        val part = File(dir, "m.task.part")
+        downloader().run(url("/resolve"), part, content.size.toLong())
+        assertArrayEquals(content, part.readBytes())
+        assertEquals(2, requests.get())
+        assertNull(ranges[0])
+        assertEquals("bytes=1000000-", ranges[1]) // zweiter Versuch setzt fort, statt neu anzufangen
+    }
+
+    @Test fun serverWithoutRangeStartsOver() {
+        supportRange = false
+        val part = File(dir, "m.task.part")
+        downloader().run(url("/resolve"), part, content.size.toLong())
+        assertArrayEquals(content, part.readBytes())
+    }
+
+    @Test fun notFoundIsNotRetried() {
+        try {
+            downloader().run(url("/missing"), File(dir, "x.part"), 10)
+            fail("404 muss als Fehler kommen")
+        } catch (e: ResumableDownload.HttpException) {
+            assertEquals(404, e.code)
+        }
+    }
+
+    @Test fun cancelKeepsPartAndContinueFinishes() {
+        dropFirst = false
+        val part = File(dir, "m.task.part")
+        try {
+            ResumableDownload("test", isCancelled = { part.length() >= 500_000 }, onProgress = { _, _, _ -> }, sleep = {})
+                .run(url("/resolve"), part, content.size.toLong())
+            fail("Abbrechen muss enden")
+        } catch (_: ResumableDownload.Cancelled) {}
+        assertTrue(part.length() in 500_000 until content.size.toLong())
+        downloader().run(url("/resolve"), part, content.size.toLong())
+        assertArrayEquals(content, part.readBytes())
+    }
+
+    @Test fun givesUpWithClearMessage() {
+        dropEvery = true; supportRange = false
+        try {
+            downloader().run(url("/resolve"), File(dir, "m.part"), content.size.toLong())
+            fail("muss aufgeben")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message!!.contains("Weiter"))
+        }
+    }
+
+    private fun createTempDirectory(): File = kotlin.io.path.createTempDirectory("dl").toFile()
+}
+
+/** Prüft die Dateiauswahl mit der echten Antwort von Hugging Face (Stand 12.12.2026). */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class HuggingFaceAndGmailParseTest {
+    private fun res(name: String) = javaClass.classLoader!!.getResource(name)!!.readText()
+
+    @Test fun picksQwenFile() {
+        val c = ModelStore.candidateFrom("litert-community/Qwen2.5-1.5B-Instruct", res("hf-qwen1.5b.json"))
+        assertNotNull(c)
+        assertEquals("Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task", c!!.file)
+        assertEquals(1598556720L, c.size)
+        assertTrue(c.url.startsWith("https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/"))
+        val small = ModelStore.candidateFrom(ModelStore.SMALL, res("hf-qwen0.5b.json"))
+        assertEquals("Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task", small!!.file)
+    }
+
+    @Test fun gatedIsSkipped() {
+        assertNull(ModelStore.candidateFrom("x/y", """{"gated":"auto","siblings":[{"rfilename":"a_q8_ekv1280.task","size":1}]}"""))
+    }
+
+    @Test fun gmailMessage() {
+        val json = JSONObject(
+            """{"id":"18c1","labelIds":["INBOX","UNREAD","CATEGORY_PROMOTIONS"],"internalDate":"1765500000000",
+            "snippet":"Nur heute &amp; morgen","payload":{"headers":[
+            {"name":"From","value":"\"Mein Shop\" <news@shop.de>"},{"name":"Subject","value":"Wochenend-Angebote"},
+            {"name":"List-Unsubscribe","value":"<mailto:u@shop.de>"}]}}""",
+        )
+        val m = GoogleMail.parseMessage(json)
+        assertEquals("18c1", m.id)
+        assertEquals("Mein Shop", m.fromName)
+        assertEquals("news@shop.de", m.fromAddress)
+        assertTrue(m.unread && m.listUnsubscribe)
+        assertEquals("Nur heute & morgen", m.snippet)
+        assertEquals(MailCategory.ADS, MailRules.classify(m))
+        // Gmail-Kategorie „Soziale Netzwerke“ wirkt auch bei unbekannten Absendern
+        assertEquals(MailCategory.SOCIAL, MailRules.classify(m.copy(gmailLabels = setOf("CATEGORY_SOCIAL"), subject = "Neue Nachricht", listUnsubscribe = false)))
+        // Rechnungen bleiben Rechnungen, auch ohne Gmail-Kategorie
+        assertEquals(MailCategory.BILLS, MailRules.classify(m.copy(gmailLabels = setOf("CATEGORY_UPDATES"), subject = "Ihre Rechnung Nr. 4711")))
+    }
+
+    @Test fun apiErrors() {
+        assertTrue(GoogleMail.apiError(403, """{"error":{"message":"Gmail API has not been used in project 1 before or it is disabled."}}""").contains("aktiviert"))
+        assertTrue(GoogleMail.apiError(401, "").contains("neu anmelden"))
+        assertEquals("Max" to "max@x.de", GoogleMail.splitFrom("Max <max@x.de>"))
+        assertEquals("a@b.de" to "a@b.de", GoogleMail.splitFrom("a@b.de"))
+    }
+}

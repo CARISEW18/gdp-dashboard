@@ -3,7 +3,6 @@ package com.eljefe.mini
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.DownloadManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -84,6 +83,8 @@ class MainActivity : Activity() {
     private lateinit var itemsBox: LinearLayout
     private lateinit var phone: PhoneTools
     private lateinit var gmail: Gmail
+    private lateinit var googleMail: GoogleMail
+    private var pendingMailCommand: Command? = null
     private var retryAfterPermission: Command? = null
     /** Kurz in die Einstellungen (Rechte) wechseln, ohne dass El Jefe einschläft. */
     private var stayAwakeOnce = false
@@ -100,6 +101,8 @@ class MainActivity : Activity() {
         ai = LocalAi.get(this)
         phone = PhoneTools(this)
         gmail = Gmail(this)
+        googleMail = GoogleMail(this)
+        ModelStore.cleanupLegacy(this)
         window.statusBarColor = bg
         window.navigationBarColor = bg
         // Im Schlafmodus nichts im App-Wechsler zeigen (Ergebnisse bleiben privat).
@@ -679,33 +682,55 @@ class MainActivity : Activity() {
 
     // ---- Gmail ----
 
+    /** Gmail mit Google-Konto, sonst mit App-Passwort, sonst nichts. */
+    private fun mailBackend(): MailBackend? = when {
+        googleMail.connected -> googleMail
+        gmail.configured -> gmail
+        else -> null
+    }
+
+    /** Fehler beim Mail-Zugriff: Braucht Google eine neue Zustimmung, wird sie gezeigt und der Befehl wiederholt. */
+    private fun mailFailed(e: Throwable, retry: Command) {
+        val consent = e as? NeedsGoogleConsent ?: e.cause as? NeedsGoogleConsent
+        val pi = consent?.result?.pendingIntent
+        if (pi != null) {
+            pendingMailCommand = retry
+            stayAwakeOnce = true
+            startIntentSenderForResult(pi.intentSender, GoogleMail.REQ_GOOGLE, null, 0, 0, 0, null)
+            finishWith("Google möchte die Freigabe noch einmal bestätigen.")
+        } else {
+            finishWith("Gmail: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
     private fun sortMail() {
-        if (!gmail.configured) { showGmailSetup(Command.SortMail); finishWith("Erst Gmail verbinden."); return }
+        val backend = mailBackend() ?: run { showGmailSetup(Command.SortMail); finishWith("Erst Gmail verbinden."); return }
         showResult("GMAIL SORTIEREN", "Lese deinen Posteingang (letzte 14 Tage) …")
         job = scope.launch {
             try {
                 val useAi = prefs.useAi && ai.modelFile != null
                 var aiCount = 0
                 val plan = withContext(Dispatchers.IO) {
-                    gmail.plan(ai = if (!useAi) null else { m ->
+                    backend.plan(ai = if (!useAi) null else { m ->
                         if (aiCount++ >= 15 || !ai.ensureLoaded()) null
                         else MailCategory.fromWord(ai.generate(MailRules.aiPrompt(m)) {}.lines().firstOrNull().orEmpty())
                     })
                 }
                 if (plan.mails.isEmpty()) { finishWith("Keine Mails aus den letzten 14 Tagen im Posteingang."); return@launch }
                 val groups = plan.byCategory()
-                answer.text = "${plan.mails.size} Mails gelesen:\n" + groups.entries.joinToString("\n") { (c, l) -> "• ${c.label}: ${l.size}" }
+                answer.text = "${plan.mails.size} Mails gelesen (${backend.accountLabel}):\n" +
+                    groups.entries.joinToString("\n") { (c, l) -> "• ${c.label}: ${l.size}" }
                 showItems(plan.mails.take(40).map { (m, c) -> Item("${c.label}: ${m.subject}", m.fromName, null) })
                 orb.mood = OrbView.Mood.AWAKE
                 status.text = "wartet auf deine Freigabe"
-                showMailPlan(plan)
+                showMailPlan(backend, plan)
             } catch (e: Exception) {
-                finishWith("Gmail: ${e.message ?: e.javaClass.simpleName}")
+                mailFailed(e, Command.SortMail)
             }
         }
     }
 
-    private fun showMailPlan(plan: Gmail.Plan) {
+    private fun showMailPlan(backend: MailBackend, plan: MailPlan) {
         val groups = plan.byCategory()
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
         box.addView(TextView(this).apply {
@@ -728,10 +753,12 @@ class MainActivity : Activity() {
                 answer.text = "Sortiere …"
                 orb.mood = OrbView.Mood.WORK
                 job = scope.launch {
-                    val r = try {
-                        withContext(Dispatchers.IO) { gmail.apply(plan, archive) { p -> main.post { answer.text = "Sortiere … $p" } } }
-                    } catch (e: Exception) { "Gmail: ${e.message}" }
-                    finishWith(r)
+                    try {
+                        val r = withContext(Dispatchers.IO) { backend.apply(plan, archive) { p -> main.post { answer.text = "Sortiere … $p" } } }
+                        finishWith(r)
+                    } catch (e: Exception) {
+                        mailFailed(e, Command.SortMail)
+                    }
                 }
             }
             .setNegativeButton("Nichts ändern") { _, _ -> finishWith("Okay, im Postfach bleibt alles, wie es war.") }
@@ -739,41 +766,119 @@ class MainActivity : Activity() {
     }
 
     private fun newMail() {
-        if (!gmail.configured) { showGmailSetup(Command.NewMail); finishWith("Erst Gmail verbinden."); return }
+        val backend = mailBackend() ?: run { showGmailSetup(Command.NewMail); finishWith("Erst Gmail verbinden."); return }
         showResult("NEUE MAILS", "Schaue nach …")
         job = scope.launch {
             try {
-                val (count, list) = withContext(Dispatchers.IO) { gmail.unread() }
+                val (count, list) = withContext(Dispatchers.IO) { backend.unread() }
                 val text = if (count == 0) "Keine ungelesenen Mails." else
                     "$count ungelesene Mail${if (count == 1) "" else "s"}. Zuletzt von " +
                         list.take(3).joinToString(", ") { it.fromName } + "."
                 finishWith(text)
-                showItems(list.map { Item(it.subject, "${it.fromName} · ${MailRules.classify(it).label}", null) })
+                showItems(list.map { m ->
+                    Item(m.subject, listOf(m.fromName, MailRules.classify(m).label, m.snippet.take(90)).filter { it.isNotBlank() }.joinToString(" · "), null)
+                })
             } catch (e: Exception) {
-                finishWith("Gmail: ${e.message ?: e.javaClass.simpleName}")
+                mailFailed(e, Command.NewMail)
             }
         }
     }
 
+    /** Gmail verbinden: am besten mit dem Google-Konto, sonst mit App-Passwort. */
     private fun showGmailSetup(then: Command?) {
+        pendingMailCommand = then
+        val sha1 = runCatching { GoogleMail.signingSha1(this) }.getOrDefault("?")
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
+        val state = when {
+            googleMail.connected -> "✅ Verbunden mit ${googleMail.connectedAddress} (Google-Konto)<br><br>"
+            gmail.configured -> "Verbunden mit App-Passwort (${gmail.address}). Mit dem Google-Konto geht es besser.<br><br>"
+            else -> ""
+        }
+        box.addView(TextView(this).apply {
+            textSize = 13f
+            movementMethod = LinkMovementMethod.getInstance()
+            setTextIsSelectable(true)
+            text = android.text.Html.fromHtml(
+                state +
+                    "<b>Mit Google-Konto anmelden</b>: kein Passwort in der App, echte Gmail-Labels, Gmails eigene Sortierung " +
+                    "(Werbung, Soziale Netzwerke) hilft mit.<br><br>" +
+                    "<b>Einmalig vorbereiten</b> (Google verlangt das für jede App, die Gmail lesen darf, ca. 10 Minuten am Handy oder PC):<br>" +
+                    "1. <a href=\"https://console.cloud.google.com/projectcreate\">console.cloud.google.com</a> → neues Projekt „El Jefe“.<br>" +
+                    "2. <a href=\"https://console.cloud.google.com/apis/library/gmail.googleapis.com\">Gmail API</a> → <i>Aktivieren</i>.<br>" +
+                    "3. <a href=\"https://console.cloud.google.com/auth/overview\">Google Auth Platform</a> → <i>Jetzt starten</i>: App-Name „El Jefe“, deine Adresse, Zielgruppe <i>Extern</i>. " +
+                    "Danach unter <i>Zielgruppe</i> → <i>Testnutzer</i> deine Gmail-Adresse eintragen.<br>" +
+                    "4. <a href=\"https://console.cloud.google.com/auth/clients/create\">Client erstellen</a> → Typ <b>Android</b>:<br>" +
+                    "&nbsp;&nbsp;Paketname: <b>$packageName</b><br>" +
+                    "&nbsp;&nbsp;SHA-1: <b>$sha1</b><br>" +
+                    "5. Hier auf <b>Mit Google anmelden</b> tippen. Google warnt „App nicht überprüft“, weil es deine eigene App ist: " +
+                    "<i>Erweitert → Weiter</i>.<br><br>" +
+                    "Im Testmodus fragt Google eventuell alle 7 Tage neu nach der Freigabe.",
+                android.text.Html.FROM_HTML_MODE_COMPACT,
+            )
+        })
+        val copy = button("Paketname + SHA-1 kopieren", false) {
+            getSystemService(android.content.ClipboardManager::class.java)
+                .setPrimaryClip(android.content.ClipData.newPlainText("El Jefe", "Paketname: $packageName\nSHA-1: $sha1"))
+            toast("Kopiert")
+        }
+        box.addView(copy, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)).apply { topMargin = dp(10) })
+        val pwButton = button("Stattdessen App-Passwort benutzen", false) {}
+        box.addView(pwButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)).apply { topMargin = dp(6) })
+
+        val b = AlertDialog.Builder(this)
+            .setTitle("Gmail")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton(if (googleMail.connected) "Neu anmelden" else "Mit Google anmelden") { _, _ -> googleSignIn() }
+            .setNegativeButton("Schließen", null)
+        if (googleMail.connected || gmail.configured) b.setNeutralButton("Trennen") { _, _ ->
+            googleMail.disconnect(); gmail.forget()
+            toast("Gmail getrennt. Die Freigabe kannst du unter myaccount.google.com → Sicherheit widerrufen.")
+        }
+        val dlg = b.create()
+        pwButton.setOnClickListener { dlg.dismiss(); showAppPasswordSetup(then) }
+        dlg.show()
+    }
+
+    private fun googleSignIn() {
+        stayAwakeOnce = true
+        googleMail.startSignIn(this, onToken = { t -> onGoogleToken(t) }, onError = { msg ->
+            stayAwakeOnce = false
+            AlertDialog.Builder(this).setTitle("Google-Anmeldung").setMessage(msg).setPositiveButton("OK", null).show()
+        })
+    }
+
+    private fun onGoogleToken(token: String) {
+        scope.launch {
+            try {
+                val address = withContext(Dispatchers.IO) { googleMail.completeConnection(token) }
+                toast("Gmail verbunden: $address")
+                val then = pendingMailCommand; pendingMailCommand = null
+                if (then != null && awake) runCommand(then)
+            } catch (e: Exception) {
+                AlertDialog.Builder(this@MainActivity).setTitle("Gmail")
+                    .setMessage(e.message ?: e.javaClass.simpleName).setPositiveButton("OK", null).show()
+            }
+        }
+    }
+
+    private fun showAppPasswordSetup(then: Command?) {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
         box.addView(TextView(this).apply {
             textSize = 13f
             movementMethod = LinkMovementMethod.getInstance()
             text = android.text.Html.fromHtml(
-                "El Jefe braucht ein <b>App-Passwort</b> (nicht dein normales Passwort):<br>" +
+                "Ein <b>App-Passwort</b> (nicht dein normales Passwort):<br>" +
                     "1. Bestätigung in zwei Schritten muss an sein.<br>" +
                     "2. <a href=\"https://myaccount.google.com/apppasswords\">myaccount.google.com/apppasswords</a> öffnen, Name „El Jefe“, Erstellen.<br>" +
-                    "3. Die 16 Zeichen hier einfügen.<br><br>Gespeichert wird verschlüsselt nur auf diesem Handy. Gesendet wird es nur an Gmail. " +
-                    "Widerrufen kannst du es jederzeit auf derselben Seite.",
+                    "3. Die 16 Zeichen hier einfügen.<br><br>Gespeichert wird es verschlüsselt nur auf diesem Handy und geht nur an Gmail.",
                 android.text.Html.FROM_HTML_MODE_COMPACT,
             )
         })
         val addr = EditText(this).apply { hint = "deine.adresse@gmail.com"; inputType = InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; setText(gmail.address ?: "") }
         val pw = EditText(this).apply { hint = "App-Passwort (16 Zeichen)"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
         box.addView(addr); box.addView(pw)
-        val b = AlertDialog.Builder(this)
-            .setTitle(if (gmail.configured) "Gmail (verbunden)" else "Gmail verbinden")
+        AlertDialog.Builder(this)
+            .setTitle("Gmail mit App-Passwort")
             .setView(box)
             .setPositiveButton("Verbinden") { _, _ ->
                 val a = addr.text.toString().trim(); val p = pw.text.toString().replace(" ", "")
@@ -786,8 +891,7 @@ class MainActivity : Activity() {
                 }
             }
             .setNegativeButton("Abbrechen", null)
-        if (gmail.configured) b.setNeutralButton("Trennen") { _, _ -> gmail.forget(); toast("Gmail getrennt. Das App-Passwort bitte auch bei Google widerrufen.") }
-        b.show()
+            .show()
     }
 
     // ---- Steuerung ----
@@ -832,84 +936,128 @@ class MainActivity : Activity() {
     private fun refreshAiInfo() {
         if (!::aiInfo.isInitialized) return
         val f = ai.modelFile
-        val p = ModelStore.progress(this)
+        val s = ModelDownloadService.State
         aiInfo.text = when {
-            p != null && p.third != DownloadManager.STATUS_SUCCESSFUL && p.third != DownloadManager.STATUS_FAILED ->
-                "KI-Modell wird geladen: ${mb(p.first)} von ${if (p.second > 0) mb(p.second) else "?"}"
+            s.running -> "KI-Modell wird geladen: ${ModelDownloadService.progressText()}"
             f != null -> "Lokale KI: ${f.name.substringBefore('_').substringBefore(".task")} (${mb(f.length())}) · ${if (prefs.useAi) "an" else "aus"}"
+            ModelStore.partial(this) != null -> "KI-Download angehalten. Unter „KI-Modell“ → „Weiter“."
             else -> "Noch kein KI-Modell: El Jefe liefert eine Kurzfassung ohne KI."
         }
     }
 
     private fun showModelDialog() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
-        val info = TextView(this).apply { textSize = 14f }
+        val info = TextView(this).apply { textSize = 14f; setTextIsSelectable(true) }
         box.addView(info)
+        val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000; visibility = View.GONE }
+        box.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18)).apply { topMargin = dp(10) })
+        fun extra(label: String, onClick: () -> Unit) = button(label, false, onClick).also {
+            it.minHeight = dp(44); it.setPadding(dp(14), dp(10), dp(14), dp(10)); it.textSize = 14f
+            box.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        }
         val dlg = AlertDialog.Builder(this)
             .setTitle("Lokale KI")
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Herunterladen", null)
-            .setNeutralButton("Datei wählen", null)
-            .setNegativeButton("Löschen", null)
+            .setNegativeButton("Schließen", null)
             .create()
+        val small = extra("Kleines Modell laden (550 MB, schneller, einfacher)") { startModelDownload(small = true, info) }
+        val pick = extra("Modell-Datei vom Handy wählen (.task)") {
+            stayAwakeOnce = true
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }, REQ_PICK)
+            dlg.dismiss()
+        }
+        val browser = extra("Im Browser herunterladen (Notlösung)") {
+            val c = ModelStore.partial(this)?.first
+            val url = c?.url ?: "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task?download=true"
+            AlertDialog.Builder(this).setTitle("Im Browser laden")
+                .setMessage("Der Browser lädt die Datei nach „Downloads“. Danach hier „Modell-Datei vom Handy wählen“ tippen und sie auswählen.")
+                .setPositiveButton("Browser öffnen") { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                .setNegativeButton("Abbrechen", null).show()
+        }
+        val del = extra("Modell löschen") {
+            AlertDialog.Builder(this).setMessage("KI-Modell vom Handy löschen?")
+                .setPositiveButton("Löschen") { _, _ -> ai.close(); ModelStore.delete(this); refreshAiInfo() }
+                .setNegativeButton("Nein", null).show()
+        }
         var poll: Job? = null
         fun update() {
             val f = ai.modelFile
-            val p = ModelStore.progress(this)
-            val loading = p != null && p.third != DownloadManager.STATUS_SUCCESSFUL && p.third != DownloadManager.STATUS_FAILED
+            val s = ModelDownloadService.State
+            val partial = ModelStore.partial(this)
             info.text = buildString {
                 append("Das Modell läuft komplett auf dem Handy, ohne Internet und ohne Konto.\n\n")
                 when {
-                    loading -> append("Lädt: ${mb(p!!.first)} von ${if (p.second > 0) mb(p.second) else "?"}" +
-                        (if (p.second > 0) "  (${p.first * 100 / p.second} %)" else "") +
-                        "\nDer Download läuft auch weiter, wenn die App zu ist.")
-                    p?.third == DownloadManager.STATUS_FAILED -> append("Download fehlgeschlagen. Nochmal versuchen oder Datei wählen.")
-                    f != null -> append("Installiert: ${f.name}\n${mb(f.length())}, Kontext ${ModelStore.contextTokens(f.name)} Token")
-                    else -> append("Noch kein Modell. „Herunterladen“ holt ein kleines Qwen-Modell (ca. 1,5–2 GB) von Hugging Face. Am besten im WLAN.\n\nOder: eine .task-Datei vom Handy wählen (z. B. aus „Downloads“).")
+                    s.running -> append("Lädt ${s.file.substringBefore('_')}:\n${ModelDownloadService.progressText()}\n\nLäuft weiter, auch wenn du die App verlässt (siehe Benachrichtigung).")
+                    s.error != null && !s.finished -> append("⚠ ${s.error}")
+                    f != null -> append("✅ Installiert: ${f.name}\n${mb(f.length())}, Gedächtnis ${ModelStore.contextTokens(f.name)} Token")
+                    partial != null -> append("Angefangen: ${mb(partial.second)} von ${mb(partial.first.size)}. „Weiter“ setzt dort fort.")
+                    else -> append("Noch kein Modell. „Herunterladen“ holt Qwen 2.5 (1,5B, ca. 1,6 GB) von Hugging Face. Am besten im WLAN.")
                 }
+                if (f != null && !s.running) append("\n\nLaden auf: ${if (ai.backend.isBlank()) "beim ersten Auftrag" else ai.backend}")
             }
-            dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.text = if (loading) "Abbrechen" else "Herunterladen"
+            bar.visibility = if (s.running) View.VISIBLE else View.GONE
+            if (s.total > 0) bar.progress = (s.done * 1000 / s.total).toInt() else bar.isIndeterminate = s.running
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+                visibility = if (f != null && !s.running && partial == null) View.GONE else View.VISIBLE
+                text = when { s.running -> "Anhalten"; partial != null -> "Weiter"; else -> "Herunterladen" }
+            }
+            small.visibility = if (s.running || f != null) View.GONE else View.VISIBLE
+            browser.visibility = if (f != null) View.GONE else View.VISIBLE
+            del.visibility = if (f != null || partial != null) View.VISIBLE else View.GONE
+            pick.isEnabled = !s.running
         }
         dlg.setOnShowListener {
             update()
             poll = scope.launch { while (isActive) { delay(1000); update(); refreshAiInfo() } }
             dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val p = ModelStore.progress(this)
-                if (p != null && p.third != DownloadManager.STATUS_SUCCESSFUL && p.third != DownloadManager.STATUS_FAILED) {
-                    ModelStore.cancelDownload(this); update(); return@setOnClickListener
+                val s = ModelDownloadService.State
+                val partial = ModelStore.partial(this)
+                when {
+                    s.running -> ModelDownloadService.cancel(this)
+                    partial != null -> { askNotifications(); ModelDownloadService.State.error = null; ModelDownloadService.start(this, partial.first) }
+                    else -> startModelDownload(small = false, info)
                 }
-                info.text = "Suche passendes Modell …"
-                scope.launch {
-                    val notes = mutableListOf<String>()
-                    val c = withContext(Dispatchers.IO) { ModelStore.findCandidate { notes += it } }
-                    if (c == null) {
-                        info.text = "Kein Modell gefunden.\n" + notes.joinToString("\n") + "\n\nInternet prüfen oder „Datei wählen“."
-                    } else {
-                        ai.close()
-                        ModelStore.startDownload(this@MainActivity, c)
-                        toast("Lade ${c.file} (${mb(c.size)})")
-                        update()
-                    }
-                }
-            }
-            dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                stayAwakeOnce = true
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
-                }, REQ_PICK)
-                dlg.dismiss()
-            }
-            dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
-                ai.close(); ModelStore.delete(this); update(); refreshAiInfo()
+                update()
             }
         }
         dlg.setOnDismissListener { poll?.cancel(); refreshAiInfo() }
         dlg.show()
     }
 
+    private fun startModelDownload(small: Boolean, info: TextView) {
+        if (ModelDownloadService.State.running) return
+        askNotifications()
+        info.text = "Suche das Modell bei Hugging Face …"
+        scope.launch {
+            val notes = mutableListOf<String>()
+            val c = withContext(Dispatchers.IO) { ModelStore.findCandidate(small) { notes += it } }
+            if (c == null) {
+                info.text = "Hugging Face nicht erreichbar.\n" + notes.joinToString("\n") +
+                    "\n\nInternet prüfen oder „Im Browser herunterladen“."
+            } else {
+                ai.close()
+                ModelDownloadService.State.error = null
+                ModelDownloadService.start(this@MainActivity, c)
+            }
+        }
+    }
+
+    /** Ohne diese Erlaubnis läuft der Download trotzdem, nur ohne sichtbaren Fortschritt in der Leiste. */
+    private fun askNotifications() {
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+    }
+
     @Deprecated("Activity result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == GoogleMail.REQ_GOOGLE) {
+            if (resultCode != RESULT_OK) { toast("Google-Anmeldung abgebrochen."); return }
+            try { onGoogleToken(googleMail.finishSignIn(this, data)) }
+            catch (e: Exception) { toast(GoogleMail.explain(e)) }
+            return
+        }
         if (requestCode != REQ_PICK || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -1051,6 +1199,7 @@ class MainActivity : Activity() {
         private const val REQ_MIC = 1
         private const val REQ_PICK = 2
         private const val REQ_PERM = 3
+        private const val REQ_NOTIF = 4
 
         val HELP = """
             |Web: „such nach …“, „was gibt es Neues zu …“, eine Adresse wie „heise.de“
