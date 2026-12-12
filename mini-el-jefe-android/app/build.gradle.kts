@@ -27,8 +27,8 @@ android {
         applicationId = "com.eljefe.mini"
         minSdk = 33
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.2.1"
         // The S26 Ultra is arm64; the other ABIs would only make the APK bigger.
         ndk { abiFilters += listOf("arm64-v8a") }
     }

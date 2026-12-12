@@ -245,6 +245,31 @@ class HuggingFaceAndGmailParseTest {
         } catch (e: java.io.IOException) { assertTrue(e.message!!.contains("Keine Verbindung zu Gmail")) }
     }
 
+    @Test fun signInProblemNamesTheLikelyCause() {
+        // Google-Seite nach 1 Sekunde wieder zu, ohne Code: Einrichtung in der Cloud fehlt
+        val quick = GoogleMail.problem(null, 1_000, null)
+        assertEquals("Google hat sofort abgebrochen", quick.title)
+        assertTrue(quick.message.contains("Android-Client"))
+        // nach 20 Sekunden abgebrochen: der Nutzer hat eine Seite gesehen (z. B. „Zugriff blockiert“)
+        val seen = GoogleMail.problem(16, 20_000, null)
+        assertTrue(seen.message.contains("Testnutzer"))
+        assertTrue(seen.fixUrl!!.endsWith("/auth/audience"))
+        // Code 10: falscher oder fehlender Android-Client
+        assertTrue(GoogleMail.problem(10, 0, null).message.contains("SHA-1"))
+        // unbekannter Code wird mit Text durchgereicht
+        assertEquals("x", GoogleMail.problem(13, 5_000, "x").message)
+    }
+
+    @Test fun imapCategorySearch() {
+        val r = arrayOf<com.sun.mail.iap.Response>(
+            com.sun.mail.imap.protocol.IMAPResponse("* SEARCH 3 7 4711"),
+            com.sun.mail.imap.protocol.IMAPResponse("* 12 EXISTS"),
+            com.sun.mail.imap.protocol.IMAPResponse("A5 OK SEARCH completed (Success)"),
+        )
+        assertEquals(listOf(3L, 7L, 4711L), parseSearch(r))
+        assertEquals(emptyList<Long>(), parseSearch(arrayOf(com.sun.mail.imap.protocol.IMAPResponse("* SEARCH"))))
+    }
+
     @Test fun apiErrors() {
         assertTrue(GoogleMail.apiError(403, """{"error":{"message":"Gmail API has not been used in project 1 before or it is disabled."}}""").contains("aktiviert"))
         assertTrue(GoogleMail.apiError(401, "").contains("neu anmelden"))

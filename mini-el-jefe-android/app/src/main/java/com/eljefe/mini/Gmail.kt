@@ -81,7 +81,10 @@ class Gmail(private val context: Context) : MailBackend {
                 add(FetchProfile.Item.ENVELOPE); add(FetchProfile.Item.FLAGS); add(UIDFolder.FetchProfileItem.UID)
                 add("List-Unsubscribe"); add("Precedence"); add("List-Id")
             })
+            val categories = gmailCategories(inbox, days)
             val list = msgs.map { info(inbox, it) }.map { m ->
+                categories[m.id.toLong()]?.let { m.copy(gmailLabels = setOf(it)) } ?: m
+            }.map { m ->
                 var cat = MailRules.classify(m)
                 if (cat == MailCategory.OTHER && ai != null) cat = ai(m) ?: cat
                 m to cat
@@ -151,6 +154,26 @@ class Gmail(private val context: Context) : MailBackend {
             (f as? IMAPFolder)?.attributes?.any { it.equals("\\All", true) } == true
         }
 
+    /**
+     * Gmails eigene Sortierung (Werbung, Soziale Netzwerke, Foren, Benachrichtigungen) auch per IMAP:
+     * Gmail versteht dort seine Suchsprache (X-GM-RAW). Klappt das nicht, sortieren die eigenen Regeln allein.
+     */
+    private fun gmailCategories(folder: IMAPFolder, days: Int): Map<Long, String> {
+        val out = HashMap<Long, String>()
+        for ((query, label) in CATEGORY_QUERIES) {
+            runCatching {
+                folder.doCommand { p ->
+                    val args = com.sun.mail.iap.Argument().writeAtom("X-GM-RAW").writeString("category:$query newer_than:${days}d")
+                    val r = p.command("UID SEARCH", args)
+                    p.handleResult(r.last())
+                    parseSearch(r).forEach { uid -> out.putIfAbsent(uid, label) }
+                    null
+                }
+            }.onFailure { Log.add("Gmail-Kategorie $query per IMAP nicht lesbar: ${it.message}") }
+        }
+        return out
+    }
+
     private fun info(folder: IMAPFolder, m: Message): MailInfo {
         val from = (m.from?.firstOrNull() as? InternetAddress)
         val precedence = m.getHeader("Precedence")?.firstOrNull()?.lowercase() ?: ""
@@ -165,6 +188,28 @@ class Gmail(private val context: Context) : MailBackend {
             receivedMillis = (m.receivedDate ?: m.sentDate ?: Date(0)).time,
         )
     }
+}
+
+/** Gmail-Kategorien in der Reihenfolge, in der sie zählen (eine Mail mit zwei Kategorien bekommt die erste). */
+val CATEGORY_QUERIES = listOf(
+    "social" to "CATEGORY_SOCIAL",
+    "promotions" to "CATEGORY_PROMOTIONS",
+    "forums" to "CATEGORY_FORUMS",
+    "updates" to "CATEGORY_UPDATES",
+)
+
+/** UIDs aus den Antworten „* SEARCH 3 7 9“ eines IMAP-Suchbefehls. */
+fun parseSearch(responses: Array<com.sun.mail.iap.Response>): List<Long> {
+    val uids = mutableListOf<Long>()
+    for (r in responses) {
+        val ir = r as? com.sun.mail.imap.protocol.IMAPResponse ?: continue
+        if (!ir.isUnTagged || !ir.keyEquals("SEARCH")) continue
+        while (true) {
+            val n = ir.readAtom() ?: break
+            uids += n.toLongOrNull() ?: break
+        }
+    }
+    return uids
 }
 
 /** Verschlüsselt kleine Geheimnisse mit einem Schlüssel, der das Handy nie verlässt. */

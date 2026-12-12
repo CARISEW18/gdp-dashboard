@@ -717,7 +717,7 @@ class MainActivity : Activity() {
         if (pi != null) {
             pendingMailCommand = retry
             stayAwakeOnce = true
-            startIntentSenderForResult(pi.intentSender, GoogleMail.REQ_GOOGLE, null, 0, 0, 0, null)
+            googleMail.openGooglePage(this, pi)
             finishWith("Google möchte die Freigabe noch einmal bestätigen.")
         } else {
             finishWith("Gmail: ${e.message ?: e.javaClass.simpleName}")
@@ -827,8 +827,9 @@ class MainActivity : Activity() {
             setTextIsSelectable(true)
             text = android.text.Html.fromHtml(
                 state +
-                    "<b>Mit Google-Konto anmelden</b>: kein Passwort in der App, echte Gmail-Labels, Gmails eigene Sortierung " +
-                    "(Werbung, Soziale Netzwerke) hilft mit.<br><br>" +
+                    "<b>Zwei Wege, gleiches Ergebnis</b> (echte Gmail-Labels, Archivieren, Gmails eigene Sortierung hilft mit):<br>" +
+                    "• <b>App-Passwort</b>: in 2 Minuten fertig, braucht nur die Bestätigung in zwei Schritten. Unten „App-Passwort einrichten“.<br>" +
+                    "• <b>Google-Konto</b>: kein Passwort in der App, aber Google verlangt vorher ein eigenes Cloud-Projekt.<br><br>" +
                     "<b>Einmalig vorbereiten</b> (Google verlangt das für jede App, die Gmail lesen darf, ca. 10 Minuten, am PC am einfachsten):<br>" +
                     "1. <a href=\"https://console.cloud.google.com/projectcreate\">console.cloud.google.com</a> → neues Projekt „El Jefe“.<br>" +
                     "2. <a href=\"https://console.cloud.google.com/apis/library/gmail.googleapis.com\">Gmail API</a> → <i>Aktivieren</i>.<br>" +
@@ -855,7 +856,7 @@ class MainActivity : Activity() {
             toast("Kopiert")
         }
         if (googleMail.connected) extra("Anderes Google-Konto wählen") { googleMail.forgetAccount(); googleSignIn() }
-        val pwButton = extra(if (gmail.configured) "App-Passwort ändern" else "App-Passwort als Ersatz einrichten") {}
+        val pwButton = extra(if (gmail.configured) "App-Passwort ändern" else "App-Passwort einrichten (2 Minuten)") {}
 
         val b = AlertDialog.Builder(this)
             .setTitle("Gmail")
@@ -901,10 +902,26 @@ class MainActivity : Activity() {
 
     private fun googleSignIn() {
         stayAwakeOnce = true
-        googleMail.startSignIn(this, onToken = { t -> onGoogleToken(t) }, onError = { msg ->
+        googleMail.startSignIn(this, onToken = { t -> onGoogleToken(t) }, onError = { p ->
             stayAwakeOnce = false
-            AlertDialog.Builder(this).setTitle("Google-Anmeldung").setMessage(msg).setPositiveButton("OK", null).show()
+            showSignInProblem(p)
         })
+    }
+
+    /** Erklärt, warum die Anmeldung nicht geklappt hat, mit Knopf zur passenden Stelle und dem App-Passwort als Ausweg. */
+    private fun showSignInProblem(p: SignInProblem) {
+        val details = "\n\n(Fehlercode von Google: ${p.code ?: "keiner"}. Paket: $packageName, SHA-1: " +
+            "${runCatching { GoogleMail.signingSha1(this) }.getOrDefault("?")})"
+        AlertDialog.Builder(this)
+            .setTitle(p.title)
+            .setMessage(p.message + details)
+            .setPositiveButton(if (p.fixUrl != null) "In Google Cloud prüfen" else "Anleitung") { _, _ ->
+                if (p.fixUrl != null) { stayAwakeOnce = true; startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.fixUrl))) }
+                else showGmailSetup(pendingMailCommand)
+            }
+            .setNeutralButton("App-Passwort nehmen") { _, _ -> showAppPasswordSetup(pendingMailCommand) }
+            .setNegativeButton("Schließen", null)
+            .show()
     }
 
     private fun onGoogleToken(token: String) {
@@ -1140,9 +1157,8 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == GoogleMail.REQ_GOOGLE) {
-            if (resultCode != RESULT_OK) { toast("Google-Anmeldung abgebrochen."); return }
-            try { onGoogleToken(googleMail.finishSignIn(this, data)) }
-            catch (e: Exception) { toast(GoogleMail.explain(e)) }
+            val token = if (resultCode == RESULT_OK) runCatching { googleMail.finishSignIn(this, data) }.getOrNull() else null
+            if (token != null) onGoogleToken(token) else showSignInProblem(googleMail.signInFailed(this, resultCode, data))
             return
         }
         if (requestCode != REQ_PICK || resultCode != RESULT_OK) return

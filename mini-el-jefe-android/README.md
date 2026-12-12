@@ -67,13 +67,17 @@ Die Schritte stehen auch in der App unter **Gmail**:
   und sagt bei ❌ genau, was fehlt, mit Knopf **Beheben** zur richtigen Seite in der Google Cloud.
 - Ist zusätzlich ein **App-Passwort** gespeichert, nimmt El Jefe es automatisch, wenn das Google-Konto mal hakt.
 - **Trennen** nimmt die Freigabe auch bei Google zurück. Kontrolle: <https://myaccount.google.com/connections>.
+- **Bricht die Anmeldung ab** (ab 1.2.1), liest El Jefe Googles Fehlercode aus und sagt, woran es liegt:
+  geht die Google-Seite sofort wieder zu, fehlt fast immer die Einrichtung in der Cloud (Schritte 1–5);
+  bricht sie ab, nachdem du etwas gesehen hast, meist „Zugriff blockiert“ (Schritt 4) oder „Zurück“ statt „Erweitert“.
 
-### Mit App-Passwort (Alternative oder Ersatz)
-**Gmail → App-Passwort als Ersatz einrichten**. Bestätigung in zwei Schritten an → <https://myaccount.google.com/apppasswords> → 16 Zeichen einfügen.
+### Mit App-Passwort (2 Minuten, ohne Cloud-Projekt)
+Sortiert genauso: echte Labels, Archivieren und seit 1.2.1 auch Gmails eigene Kategorien (über Gmails IMAP-Suche).
+**Gmail → App-Passwort einrichten**. Bestätigung in zwei Schritten an → <https://myaccount.google.com/apppasswords> → 16 Zeichen einfügen.
 Das Passwort liegt verschlüsselt im Android-Schlüsselspeicher und geht nur an `imap.gmail.com`.
 
 ### So sortiert El Jefe
-„Sortier meine Mails“: Er liest **nur Absender und Betreff** (mit Google-Konto auch Gmails Kategorie und eine kurze Vorschau)
+„Sortier meine Mails“: Er liest **nur Absender und Betreff** und Gmails Kategorie (mit Google-Konto auch eine kurze Vorschau)
 der Mails im Posteingang aus den letzten 14 Tagen und zeigt eine **Vorschau**: Wichtig, Persönlich, Konto & Sicherheit, Rechnungen,
 Bestellungen & Versand, Soziale Netzwerke, Newsletter, Werbung, Sonstiges. Erst nach **„Sortieren“** bekommt jede Mail ein Label **„El Jefe/…“**.
 Angehakte Gruppen (vorausgewählt: Werbung, Newsletter, Soziale Netzwerke) werden **archiviert, nie gelöscht**.
@@ -141,6 +145,6 @@ Messwerte für das **Galaxy S26 Ultra** aus den offiziellen Modellkarten (Grafik
 | `MainActivity.kt` / `OrbView.kt` | Oberfläche, Sprache, Sprachausgabe |
 
 ```bash
-./gradlew testDebugUnitTest   # 43 Tests + rendert screenshots/
+./gradlew testDebugUnitTest   # 45 Tests + rendert screenshots/
 ./gradlew assembleRelease     # → app/build/outputs/apk/release/app-release.apk
 ```

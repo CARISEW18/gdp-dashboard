@@ -48,6 +48,9 @@ class GmailHttpException(val code: Int, msg: String) : IOException(msg)
 /** Ein Schritt der Verbindungsprüfung: ok = true (✅), false (❌) oder null (⚠ Hinweis). */
 data class Check(val step: String, val ok: Boolean?, val detail: String, val fixUrl: String? = null)
 
+/** Warum die Google-Anmeldung nicht geklappt hat, mit dem wahrscheinlichsten Grund zuerst. */
+data class SignInProblem(val title: String, val message: String, val fixUrl: String?, val code: Int?)
+
 /**
  * Gmail über dein Google-Konto: Anmeldung mit der Google-Kontoauswahl des Handys,
  * danach spricht El Jefe direkt mit der Gmail-API. Kein Passwort in der App.
@@ -93,21 +96,61 @@ class GoogleMail(private val context: Context) : MailBackend {
         .build()
 
     /** Startet die Anmeldung. Zeigt Google eine Auswahl/Zustimmung, muss die Activity sie anzeigen. */
-    fun startSignIn(activity: Activity, onToken: (String) -> Unit, onError: (String) -> Unit) {
+    /** Wann die Google-Seite geöffnet wurde: ein Abbruch nach wenigen Sekunden heißt „Google hat sofort abgelehnt“. */
+    private var launchedAt = 0L
+
+    fun startSignIn(activity: Activity, onToken: (String) -> Unit, onError: (SignInProblem) -> Unit) {
         Identity.getAuthorizationClient(activity).authorize(request())
             .addOnSuccessListener { r ->
                 val pi = r.pendingIntent
                 if (r.hasResolution() && pi != null) {
-                    activity.startIntentSenderForResult(pi.intentSender, REQ_GOOGLE, null, 0, 0, 0, null)
-                } else r.accessToken?.let(onToken) ?: onError("Google hat keinen Zugang geliefert.")
+                    openGooglePage(activity, pi)
+                } else r.accessToken?.let(onToken) ?: onError(problem(null, 0, "Google hat keinen Zugang geliefert."))
             }
-            .addOnFailureListener { e -> onError(explain(e)) }
+            .addOnFailureListener { e ->
+                val code = (e as? ApiException ?: e.cause as? ApiException)?.statusCode
+                Log.add("Google-Anmeldung: Fehler vor der Google-Seite, Code $code: ${e.message}")
+                onError(problem(code, 0, explain(e)))
+            }
     }
 
-    /** Ergebnis der Google-Zustimmung (aus onActivityResult). */
+    /** Öffnet Googles Konto-/Zustimmungsseite; das Ergebnis kommt in onActivityResult mit [REQ_GOOGLE]. */
+    fun openGooglePage(activity: Activity, pi: android.app.PendingIntent) {
+        launchedAt = android.os.SystemClock.elapsedRealtime()
+        Log.add("Google-Anmeldung: öffne Google-Seite")
+        activity.startIntentSenderForResult(pi.intentSender, REQ_GOOGLE, null, 0, 0, 0, launchOptions())
+    }
+
+    /**
+     * Android 14+ startet fremde Seiten aus einer App nur, wenn die App das ausdrücklich erlaubt.
+     * El Jefe ist dabei im Vordergrund, also erlauben wir den Start der Google-Seite.
+     */
+    private fun launchOptions(): android.os.Bundle? {
+        if (android.os.Build.VERSION.SDK_INT < 34) return null
+        val o = android.app.ActivityOptions.makeBasic()
+        @Suppress("DEPRECATION")
+        val mode = if (android.os.Build.VERSION.SDK_INT >= 36) android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE
+        else android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+        o.setPendingIntentBackgroundActivityStartMode(mode)
+        return o.toBundle()
+    }
+
+    /** Ergebnis der Google-Seite (aus onActivityResult). */
     fun finishSignIn(activity: Activity, data: android.content.Intent?): String =
         Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data).accessToken
             ?: error("Google hat keinen Zugang geliefert.")
+
+    /**
+     * Die Google-Seite kam ohne Zugang zurück. Google legt den echten Grund (Fehlercode) ins Ergebnis,
+     * auch bei „abgebrochen“. Den lesen wir aus, statt nur „abgebrochen“ zu melden.
+     */
+    fun signInFailed(activity: Activity, resultCode: Int, data: android.content.Intent?): SignInProblem {
+        val ms = android.os.SystemClock.elapsedRealtime() - launchedAt
+        val e = runCatching { Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data) }.exceptionOrNull()
+        val code = (e as? ApiException)?.statusCode
+        Log.add("Google-Anmeldung: zurück nach ${ms / 1000}s, Ergebnis $resultCode, Code $code, Daten ${if (data == null) "keine" else "da"}")
+        return problem(code, ms, e?.let { explain(it) })
+    }
 
     /** Nach der Anmeldung: Adresse holen und merken. Läuft im Hintergrund. */
     fun completeConnection(token: String): String {
@@ -373,13 +416,53 @@ class GoogleMail(private val context: Context) : MailBackend {
             val api = e as? ApiException ?: e.cause as? ApiException
             return when (api?.statusCode) {
                 10 -> "Google kennt diese App noch nicht. Prüf in deinem Cloud-Projekt den Android-Client: Paketname com.eljefe.mini und der SHA-1 aus der Anleitung. Nach dem Anlegen kann es ein paar Minuten dauern."
-                16 -> "Anmeldung abgebrochen."
+                16 -> "Google hat die Anmeldung abgebrochen."
                 7 -> "Keine Internetverbindung."
                 4 -> "Google möchte, dass du dich neu anmeldest. Tipp auf „Mit Google anmelden“."
                 8 -> "Google hatte einen internen Fehler. Bitte gleich nochmal versuchen."
                 17 -> "Die Google Play-Dienste sind veraltet. Bitte im Play Store aktualisieren."
                 null -> e.message ?: e.javaClass.simpleName
                 else -> "Google-Anmeldung fehlgeschlagen (Code ${api.statusCode}): ${api.message}"
+            }
+        }
+
+        /**
+         * Der wahrscheinlichste Grund für eine gescheiterte Anmeldung.
+         * [ms] = wie lange die Google-Seite offen war (0 = gar nicht erst geöffnet).
+         */
+        fun problem(code: Int?, ms: Long, detail: String?): SignInProblem {
+            val clients = "https://console.cloud.google.com/auth/clients"
+            val audience = "https://console.cloud.google.com/auth/audience"
+            return when {
+                code == 10 -> SignInProblem(
+                    "Google kennt El Jefe noch nicht",
+                    "In deinem Google-Cloud-Projekt fehlt der Android-Client für El Jefe, oder Paketname/SHA-1 stimmen nicht " +
+                        "(Schritt 5). Paketname: com.eljefe.mini, SHA-1 genau wie in der Anleitung. Nach dem Anlegen 5 Minuten warten.",
+                    clients, code,
+                )
+                code == 7 -> SignInProblem("Kein Internet", "Google war nicht erreichbar. Internet prüfen und nochmal.", null, code)
+                code == 17 -> SignInProblem("Play-Dienste veraltet", "Bitte im Play Store „Google Play-Dienste“ aktualisieren.", null, code)
+                (code == null || code == 16) && ms in 1..4_000 -> SignInProblem(
+                    "Google hat sofort abgebrochen",
+                    "Die Google-Seite ging gleich wieder zu, ohne dass du etwas tun konntest. Das heißt fast immer: " +
+                        "Die Einrichtung in der Google Cloud fehlt oder passt nicht.\n\n" +
+                        "• Gibt es das Projekt mit aktivierter Gmail API (Schritte 1–2)?\n" +
+                        "• Ist die Google Auth Platform eingerichtet (Schritt 3)?\n" +
+                        "• Gibt es den Android-Client mit Paketname com.eljefe.mini und dem SHA-1 aus der Anleitung (Schritt 5)?\n\n" +
+                        "Ohne diese Einrichtung lässt Google keine fremde App an Gmail. Schneller geht es mit einem App-Passwort.",
+                    clients, code,
+                )
+                code == null || code == 16 -> SignInProblem(
+                    "Anmeldung abgebrochen",
+                    "Google hat eine Seite gezeigt und dann abgebrochen.\n\n" +
+                        "• Stand dort „Zugriff blockiert“ oder „App wird getestet“? Dann unter Zielgruppe die App veröffentlichen " +
+                        "oder deine Adresse als Testnutzer eintragen (Schritt 4).\n" +
+                        "• Kam „App nicht überprüft“? Dort auf „Erweitert“ und dann „Zu El Jefe wechseln“ tippen, nicht auf „Zurück“.\n" +
+                        "• Wichtig: beim Erlauben das Häkchen für Gmail setzen.\n" +
+                        "• Richtiges Konto gewählt (das, das im Projekt eingetragen ist)?",
+                    audience, code,
+                )
+                else -> SignInProblem("Google-Anmeldung fehlgeschlagen", detail ?: "Fehlercode $code", null, code)
             }
         }
 
