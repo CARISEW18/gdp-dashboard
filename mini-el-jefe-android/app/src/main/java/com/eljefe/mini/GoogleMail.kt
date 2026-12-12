@@ -49,7 +49,18 @@ class GmailHttpException(val code: Int, msg: String) : IOException(msg)
 data class Check(val step: String, val ok: Boolean?, val detail: String, val fixUrl: String? = null)
 
 /** Warum die Google-Anmeldung nicht geklappt hat, mit dem wahrscheinlichsten Grund zuerst. */
-data class SignInProblem(val title: String, val message: String, val fixUrl: String?, val code: Int?)
+/**
+ * Warum die Google-Anmeldung nicht geklappt hat. [raw] = Googles eigener Fehlertext (z. B. „8: [28405] …“),
+ * [retry] = ein zweiter Versuch kann helfen.
+ */
+data class SignInProblem(
+    val title: String,
+    val message: String,
+    val fixUrl: String?,
+    val code: Int?,
+    val raw: String? = null,
+    val retry: Boolean = false,
+)
 
 /**
  * Gmail über dein Google-Konto: Anmeldung mit der Google-Kontoauswahl des Handys,
@@ -110,7 +121,7 @@ class GoogleMail(private val context: Context) : MailBackend {
             .addOnFailureListener { e ->
                 val code = (e as? ApiException ?: e.cause as? ApiException)?.statusCode
                 Log.add("Google-Anmeldung: Fehler vor der Google-Seite, Code $code: ${e.message}")
-                onError(problem(code, 0, explain(e)))
+                onError(problem(code, 0, explain(e), e.message))
             }
     }
 
@@ -148,8 +159,9 @@ class GoogleMail(private val context: Context) : MailBackend {
         val ms = android.os.SystemClock.elapsedRealtime() - launchedAt
         val e = runCatching { Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data) }.exceptionOrNull()
         val code = (e as? ApiException)?.statusCode
-        Log.add("Google-Anmeldung: zurück nach ${ms / 1000}s, Ergebnis $resultCode, Code $code, Daten ${if (data == null) "keine" else "da"}")
-        return problem(code, ms, e?.let { explain(it) })
+        Log.add("Google-Anmeldung: zurück nach ${ms / 1000}s, Ergebnis $resultCode, Code $code, Daten ${if (data == null) "keine" else "da"}" +
+            (e?.message?.let { ", Google: $it" } ?: ""))
+        return problem(code, ms, e?.let { explain(it) }, e?.message)
     }
 
     /** Nach der Anmeldung: Adresse holen und merken. Läuft im Hintergrund. */
@@ -419,7 +431,8 @@ class GoogleMail(private val context: Context) : MailBackend {
                 16 -> "Google hat die Anmeldung abgebrochen."
                 7 -> "Keine Internetverbindung."
                 4 -> "Google möchte, dass du dich neu anmeldest. Tipp auf „Mit Google anmelden“."
-                8 -> "Google hatte einen internen Fehler. Bitte gleich nochmal versuchen."
+                8 -> "Google meldet einen internen Fehler" + (api.message?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "") +
+                    ". Kommt er wieder, fehlt meist etwas in der Einrichtung in der Google Cloud."
                 17 -> "Die Google Play-Dienste sind veraltet. Bitte im Play Store aktualisieren."
                 null -> e.message ?: e.javaClass.simpleName
                 else -> "Google-Anmeldung fehlgeschlagen (Code ${api.statusCode}): ${api.message}"
@@ -430,18 +443,32 @@ class GoogleMail(private val context: Context) : MailBackend {
          * Der wahrscheinlichste Grund für eine gescheiterte Anmeldung.
          * [ms] = wie lange die Google-Seite offen war (0 = gar nicht erst geöffnet).
          */
-        fun problem(code: Int?, ms: Long, detail: String?): SignInProblem {
+        fun problem(code: Int?, ms: Long, detail: String?, raw: String? = null): SignInProblem {
             val clients = "https://console.cloud.google.com/auth/clients"
             val audience = "https://console.cloud.google.com/auth/audience"
+            val overview = "https://console.cloud.google.com/auth/overview"
             return when {
+                code == 8 -> SignInProblem(
+                    "Google meldet Fehler 8",
+                    "Google meldet einen „internen Fehler“, sagt aber nicht, was fehlt. Kommt das auch beim zweiten Versuch, " +
+                        "liegt es fast immer an der Einrichtung in der Google Cloud. Bitte dort prüfen:\n\n" +
+                        "• Gibt es überhaupt ein eigenes Cloud-Projekt mit aktivierter Gmail API (Schritte 1–2)? " +
+                        "Ohne das geht der Google-Weg nicht.\n" +
+                        "• Ist die Google Auth Platform eingerichtet: App-Name, deine Adresse, Zielgruppe Extern (Schritt 3)?\n" +
+                        "• Ist die App veröffentlicht oder deine Adresse als Testnutzer eingetragen (Schritt 4)?\n" +
+                        "• Liegt der Android-Client (Paketname + SHA-1 unten) im selben Projekt wie die Gmail API (Schritt 5)?\n" +
+                        "• Google Play-Dienste im Play Store auf dem neuesten Stand?\n\n" +
+                        "Schneller und sicher: das App-Passwort. Damit sortiert El Jefe genauso, ganz ohne Cloud-Projekt.",
+                    overview, code, raw, retry = true,
+                )
                 code == 10 -> SignInProblem(
                     "Google kennt El Jefe noch nicht",
                     "In deinem Google-Cloud-Projekt fehlt der Android-Client für El Jefe, oder Paketname/SHA-1 stimmen nicht " +
                         "(Schritt 5). Paketname: com.eljefe.mini, SHA-1 genau wie in der Anleitung. Nach dem Anlegen 5 Minuten warten.",
-                    clients, code,
+                    clients, code, raw,
                 )
-                code == 7 -> SignInProblem("Kein Internet", "Google war nicht erreichbar. Internet prüfen und nochmal.", null, code)
-                code == 17 -> SignInProblem("Play-Dienste veraltet", "Bitte im Play Store „Google Play-Dienste“ aktualisieren.", null, code)
+                code == 7 -> SignInProblem("Kein Internet", "Google war nicht erreichbar. Internet prüfen und nochmal.", null, code, raw, retry = true)
+                code == 17 -> SignInProblem("Play-Dienste veraltet", "Bitte im Play Store „Google Play-Dienste“ aktualisieren.", null, code, raw)
                 (code == null || code == 16) && ms in 1..4_000 -> SignInProblem(
                     "Google hat sofort abgebrochen",
                     "Die Google-Seite ging gleich wieder zu, ohne dass du etwas tun konntest. Das heißt fast immer: " +
@@ -450,7 +477,7 @@ class GoogleMail(private val context: Context) : MailBackend {
                         "• Ist die Google Auth Platform eingerichtet (Schritt 3)?\n" +
                         "• Gibt es den Android-Client mit Paketname com.eljefe.mini und dem SHA-1 aus der Anleitung (Schritt 5)?\n\n" +
                         "Ohne diese Einrichtung lässt Google keine fremde App an Gmail. Schneller geht es mit einem App-Passwort.",
-                    clients, code,
+                    clients, code, raw,
                 )
                 code == null || code == 16 -> SignInProblem(
                     "Anmeldung abgebrochen",
@@ -460,9 +487,9 @@ class GoogleMail(private val context: Context) : MailBackend {
                         "• Kam „App nicht überprüft“? Dort auf „Erweitert“ und dann „Zu El Jefe wechseln“ tippen, nicht auf „Zurück“.\n" +
                         "• Wichtig: beim Erlauben das Häkchen für Gmail setzen.\n" +
                         "• Richtiges Konto gewählt (das, das im Projekt eingetragen ist)?",
-                    audience, code,
+                    audience, code, raw,
                 )
-                else -> SignInProblem("Google-Anmeldung fehlgeschlagen", detail ?: "Fehlercode $code", null, code)
+                else -> SignInProblem("Google-Anmeldung fehlgeschlagen", detail ?: "Fehlercode $code", null, code, raw, retry = true)
             }
         }
 

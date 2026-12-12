@@ -70,11 +70,18 @@ Die Schritte stehen auch in der App unter **Gmail**:
 - **Bricht die Anmeldung ab** (ab 1.2.1), liest El Jefe Googles Fehlercode aus und sagt, woran es liegt:
   geht die Google-Seite sofort wieder zu, fehlt fast immer die Einrichtung in der Cloud (Schritte 1–5);
   bricht sie ab, nachdem du etwas gesehen hast, meist „Zugriff blockiert“ (Schritt 4) oder „Zurück“ statt „Erweitert“.
+- **Code 8** („interner Fehler“, ab 1.2.2): El Jefe zeigt jetzt Googles genaue Meldung mit an und hat einen Knopf
+  **Nochmal versuchen**. Kommt Code 8 wieder, fehlt fast immer etwas in der Cloud-Einrichtung (Projekt mit Gmail API,
+  Google Auth Platform, veröffentlicht oder Testnutzer, Android-Client im selben Projekt). Der schnelle Ausweg ist das App-Passwort.
 
 ### Mit App-Passwort (2 Minuten, ohne Cloud-Projekt)
 Sortiert genauso: echte Labels, Archivieren und seit 1.2.1 auch Gmails eigene Kategorien (über Gmails IMAP-Suche).
 **Gmail → App-Passwort einrichten**. Bestätigung in zwei Schritten an → <https://myaccount.google.com/apppasswords> → 16 Zeichen einfügen.
 Das Passwort liegt verschlüsselt im Android-Schlüsselspeicher und geht nur an `imap.gmail.com`.
+
+Läuft ein Gmail-Auftrag (oder ein anderer Befehl), heißt der Knopf unten **Stopp** (ab 1.2.2). Ein Abbruch wird als
+„Abgebrochen“ angezeigt und nicht mehr als Gmail-Fehler („StandaloneCoroutine was cancelled“). Beim Sortieren sieht man,
+wann die KI lädt und wie viele unklare Mails sie schon eingeordnet hat.
 
 ### So sortiert El Jefe
 „Sortier meine Mails“: Er liest **nur Absender und Betreff** und Gmails Kategorie (mit Google-Konto auch eine kurze Vorschau)

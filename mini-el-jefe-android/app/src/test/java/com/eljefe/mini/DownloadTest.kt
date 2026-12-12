@@ -258,6 +258,15 @@ class HuggingFaceAndGmailParseTest {
         assertTrue(GoogleMail.problem(10, 0, null).message.contains("SHA-1"))
         // unbekannter Code wird mit Text durchgereicht
         assertEquals("x", GoogleMail.problem(13, 5_000, "x").message)
+        // Code 8: Googles eigener Text bleibt erhalten, Nochmal-Knopf, Hinweis auf Cloud-Einrichtung und App-Passwort
+        val internal = GoogleMail.problem(8, 2_000, "egal", "8: [28405] ")
+        assertEquals(8, internal.code)
+        assertEquals("8: [28405] ", internal.raw)
+        assertTrue(internal.retry)
+        assertTrue(internal.message.contains("Gmail API") && internal.message.contains("App-Passwort"))
+        assertTrue(internal.fixUrl!!.contains("console.cloud.google.com"))
+        // Code 10 hilft kein zweiter Versuch
+        assertTrue(!GoogleMail.problem(10, 0, null).retry)
     }
 
     @Test fun imapCategorySearch() {

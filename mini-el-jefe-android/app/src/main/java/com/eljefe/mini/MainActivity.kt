@@ -552,6 +552,28 @@ class MainActivity : Activity() {
         tts?.stop()
     }
 
+    /**
+     * Startet einen Auftrag. Solange er läuft, heißt der Knopf „Stopp“ und bricht ihn ab.
+     * (Vorher stand dort weiter „Los“, und ein Tipp darauf hat den Auftrag still abgebrochen.)
+     */
+    private fun launchJob(block: suspend CoroutineScope.() -> Unit): Job {
+        goButton.text = "Stopp"
+        val j = scope.launch(block = block)
+        job = j
+        j.invokeOnCompletion { main.post { if (job?.isActive != true) goButton.text = "Los" } }
+        return j
+    }
+
+    /** Ein Auftrag wurde mit „Stopp“ abgebrochen: kein Fehler, nur eine kurze Notiz. */
+    private fun showStopped(text: String) {
+        answer.text = text
+        Log.add(text)
+        if (awake) {
+            orb.mood = OrbView.Mood.AWAKE
+            status.text = "wach · was soll ich herausfinden?"
+        }
+    }
+
     private fun showSources(pages: List<Page>) {
         val html = pages.mapIndexed { i, p ->
             "[${i + 1}] <a href=\"${p.url.replace("\"", "%22")}\">${android.text.TextUtils.htmlEncode(p.title.take(70))}</a>"
@@ -588,7 +610,7 @@ class MainActivity : Activity() {
             else -> {}
         }
         showResult("ERLEDIGT", "…")
-        job = scope.launch {
+        launchJob {
             val r = try {
                 withContext(Dispatchers.IO) {
                     when (cmd) {
@@ -607,10 +629,13 @@ class MainActivity : Activity() {
                         else -> ToolResult("Das kann ich noch nicht.")
                     }
                 }
+            } catch (_: CancellationException) {
+                showStopped("Abgebrochen.")
+                return@launchJob
             } catch (e: Exception) {
                 ToolResult("Das ging schief: ${e.message}")
             }
-            if (r.needsPermission != null) { askPermission(r.needsPermission, cmd); answer.text = r.text; orb.mood = OrbView.Mood.AWAKE; return@launch }
+            if (r.needsPermission != null) { askPermission(r.needsPermission, cmd); answer.text = r.text; orb.mood = OrbView.Mood.AWAKE; return@launchJob }
             finishWith(r.text)
             showItems(r.items)
             r.confirm?.let { askConfirm(it) }
@@ -703,6 +728,7 @@ class MainActivity : Activity() {
     private fun <T> withMail(backend: MailBackend, block: (MailBackend) -> T): Pair<MailBackend, T> = try {
         backend to block(backend)
     } catch (e: Exception) {
+        if (e is CancellationException) throw e
         val consent = e is NeedsGoogleConsent || e.cause is NeedsGoogleConsent
         if (backend === googleMail && !consent && gmail.configured) {
             note("Google-Konto klappt gerade nicht (${e.message}). Nehme das App-Passwort.")
@@ -728,19 +754,28 @@ class MainActivity : Activity() {
     private fun sortMail() {
         val backend = mailBackend() ?: run { showGmailSetup(Command.SortMail); finishWith("Erst Gmail verbinden."); return }
         showResult("GMAIL SORTIEREN", "Lese deinen Posteingang (letzte 14 Tage) …")
-        job = scope.launch {
+        launchJob {
             try {
                 val useAi = prefs.useAi && ai.modelFile != null
                 var aiCount = 0
+                var aiOff = false
                 val (used, plan) = withContext(Dispatchers.IO) {
                     withMail(backend) { b ->
                         b.plan(ai = if (!useAi) null else { m ->
-                            if (aiCount++ >= 15 || !ai.ensureLoaded()) null
-                            else MailCategory.fromWord(ai.generate(MailRules.aiPrompt(m)) {}.lines().firstOrNull().orEmpty())
+                            if (aiOff || aiCount >= 15) null
+                            else {
+                                if (aiCount == 0) main.post { answer.text = "Lade das KI-Modell für unklare Mails …" }
+                                if (!ai.ensureLoaded()) { aiOff = true; null }
+                                else {
+                                    aiCount++
+                                    main.post { answer.text = "KI ordnet unklare Mails ein … ($aiCount von höchstens 15)" }
+                                    MailCategory.fromWord(ai.generate(MailRules.aiPrompt(m)) {}.lines().firstOrNull().orEmpty())
+                                }
+                            }
                         })
                     }
                 }
-                if (plan.mails.isEmpty()) { finishWith("Keine Mails aus den letzten 14 Tagen im Posteingang."); return@launch }
+                if (plan.mails.isEmpty()) { finishWith("Keine Mails aus den letzten 14 Tagen im Posteingang."); return@launchJob }
                 val groups = plan.byCategory()
                 answer.text = "${plan.mails.size} Mails gelesen (${used.accountLabel}):\n" +
                     groups.entries.joinToString("\n") { (c, l) -> "• ${c.label}: ${l.size}" }
@@ -748,6 +783,8 @@ class MainActivity : Activity() {
                 orb.mood = OrbView.Mood.AWAKE
                 status.text = "wartet auf deine Freigabe"
                 showMailPlan(used, plan)
+            } catch (_: CancellationException) {
+                showStopped("Abgebrochen. Im Postfach hat sich nichts geändert.")
             } catch (e: Exception) {
                 mailFailed(e, Command.SortMail)
             }
@@ -776,10 +813,12 @@ class MainActivity : Activity() {
                 val archive = checks.filterValues { it.isChecked }.keys
                 answer.text = "Sortiere …"
                 orb.mood = OrbView.Mood.WORK
-                job = scope.launch {
+                launchJob {
                     try {
                         val r = withContext(Dispatchers.IO) { backend.apply(plan, archive) { p -> main.post { answer.text = "Sortiere … $p" } } }
                         finishWith(r)
+                    } catch (_: CancellationException) {
+                        showStopped("Abgebrochen. Was schon sortiert war, bleibt sortiert; der Rest ist unverändert.")
                     } catch (e: Exception) {
                         mailFailed(e, Command.SortMail)
                     }
@@ -792,7 +831,7 @@ class MainActivity : Activity() {
     private fun newMail() {
         val backend = mailBackend() ?: run { showGmailSetup(Command.NewMail); finishWith("Erst Gmail verbinden."); return }
         showResult("NEUE MAILS", "Schaue nach …")
-        job = scope.launch {
+        launchJob {
             try {
                 val (count, list) = withContext(Dispatchers.IO) { withMail(backend) { it.unread() }.second }
                 val text = if (count == 0) "Keine ungelesenen Mails." else
@@ -802,6 +841,8 @@ class MainActivity : Activity() {
                 showItems(list.map { m ->
                     Item(m.subject, listOf(m.fromName, MailRules.classify(m).label, m.snippet.take(90)).filter { it.isNotBlank() }.joinToString(" · "), null)
                 })
+            } catch (_: CancellationException) {
+                showStopped("Abgebrochen.")
             } catch (e: Exception) {
                 mailFailed(e, Command.NewMail)
             }
@@ -910,9 +951,10 @@ class MainActivity : Activity() {
 
     /** Erklärt, warum die Anmeldung nicht geklappt hat, mit Knopf zur passenden Stelle und dem App-Passwort als Ausweg. */
     private fun showSignInProblem(p: SignInProblem) {
-        val details = "\n\n(Fehlercode von Google: ${p.code ?: "keiner"}. Paket: $packageName, SHA-1: " +
-            "${runCatching { GoogleMail.signingSha1(this) }.getOrDefault("?")})"
-        AlertDialog.Builder(this)
+        val details = "\n\n(Fehlercode von Google: ${p.code ?: "keiner"}" +
+            (p.raw?.takeIf { it.isNotBlank() }?.let { ". Googles Meldung: „${it.take(300)}“" } ?: "") +
+            ". Paket: $packageName, SHA-1: ${runCatching { GoogleMail.signingSha1(this) }.getOrDefault("?")})"
+        val b = AlertDialog.Builder(this)
             .setTitle(p.title)
             .setMessage(p.message + details)
             .setPositiveButton(if (p.fixUrl != null) "In Google Cloud prüfen" else "Anleitung") { _, _ ->
@@ -920,8 +962,9 @@ class MainActivity : Activity() {
                 else showGmailSetup(pendingMailCommand)
             }
             .setNeutralButton("App-Passwort nehmen") { _, _ -> showAppPasswordSetup(pendingMailCommand) }
-            .setNegativeButton("Schließen", null)
-            .show()
+        if (p.retry) b.setNegativeButton("Nochmal versuchen") { _, _ -> googleSignIn() }
+        else b.setNegativeButton("Schließen", null)
+        b.show()
     }
 
     private fun onGoogleToken(token: String) {
