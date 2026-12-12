@@ -29,8 +29,15 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all { it.systemProperty("shots.dir", rootProject.layout.projectDirectory.dir("screenshots").asFile.absolutePath) }
+        }
+    }
     packaging {
         jniLibs { useLegacyPackaging = false }
+        resources { excludes += listOf("META-INF/LICENSE.md", "META-INF/NOTICE.md", "META-INF/mimetypes.default", "META-INF/mailcap.default", "META-INF/javamail.*") }
     }
 }
 
@@ -38,7 +45,11 @@ dependencies {
     implementation("org.jsoup:jsoup:1.21.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.google.mediapipe:tasks-genai:0.10.35")
+    implementation("com.sun.mail:android-mail:1.6.8")
+    implementation("com.sun.mail:android-activation:1.6.8")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("org.json:json:20250517")
 }
 
 kotlin {

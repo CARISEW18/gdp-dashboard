@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">El Jefe</string>
+    <string name="control_description">Lässt El Jefe auf deinen Auftrag hin den Bildschirm lesen, tippen, schreiben und wischen. Er tut das nur, wenn du ihn mit dem Geheimcode geweckt hast. Senden, Kaufen, Löschen und Ähnliches nur nach deinem „Erlauben“.</string>
 </resources>

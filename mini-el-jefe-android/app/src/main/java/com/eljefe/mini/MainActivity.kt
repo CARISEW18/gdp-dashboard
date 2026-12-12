@@ -80,6 +80,13 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var aiInfo: TextView
     private lateinit var resultCard: LinearLayout
+    private lateinit var sourcesTitle: TextView
+    private lateinit var itemsBox: LinearLayout
+    private lateinit var phone: PhoneTools
+    private lateinit var gmail: Gmail
+    private var retryAfterPermission: Command? = null
+    /** Kurz in die Einstellungen (Rechte) wechseln, ohne dass El Jefe einschläft. */
+    private var stayAwakeOnce = false
 
     private val gold = Color.rgb(232, 176, 75)
     private val bg = Color.rgb(11, 11, 15)
@@ -90,7 +97,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
-        ai = LocalAi(applicationContext)
+        ai = LocalAi.get(this)
+        phone = PhoneTools(this)
+        gmail = Gmail(this)
         window.statusBarColor = bg
         window.navigationBarColor = bg
         // Im Schlafmodus nichts im App-Wechsler zeigen (Ergebnisse bleiben privat).
@@ -118,7 +127,11 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        stayAwakeOnce = false
         refreshAiInfo()
+        retryAfterPermission?.let { r ->
+            if (awake && phone.hasAllFiles() && (r is Command.FindFiles || r is Command.CleanDownloads)) { retryAfterPermission = null; runCommand(r) }
+        }
         if (pendingListen) {
             pendingListen = false
             main.postDelayed({ listen() }, 350)
@@ -130,6 +143,7 @@ class MainActivity : Activity() {
         // Verlässt man die App, schläft El Jefe wieder ein. Ein laufender Auftrag läuft weiter.
         stopListening()
         tts?.stop()
+        if (stayAwakeOnce) return
         if (!isChangingConfigurations) sleep(silent = true)
     }
 
@@ -137,7 +151,6 @@ class MainActivity : Activity() {
         scope.cancel()
         recognizer?.destroy()
         tts?.shutdown()
-        ai.close()
         super.onDestroy()
     }
 
@@ -175,7 +188,7 @@ class MainActivity : Activity() {
             imeOptions = EditorInfo.IME_ACTION_GO
             setOnEditorActionListener { _, _, _ -> tryTypedCode(); true }
         }
-        sleepBox.addView(codeField)
+        sleepBox.addView(codeField, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(button("Aufwecken", primary = true) { tryTypedCode() }, LinearLayout.LayoutParams(0, dp(56), 1f).apply { rightMargin = dp(8) })
         row.addView(button("🎤 Sprechen", primary = false) { listen() }, LinearLayout.LayoutParams(0, dp(56), 1f))
@@ -214,8 +227,11 @@ class MainActivity : Activity() {
         sources = text("", 13f, Color.rgb(140, 190, 255)).apply { movementMethod = LinkMovementMethod.getInstance() }
         resultCard.addView(answerTitle)
         resultCard.addView(answer, lp(top = 6))
-        resultCard.addView(text("QUELLEN", 12f, gold, bold = true), lp(top = 14))
+        sourcesTitle = text("QUELLEN", 12f, gold, bold = true)
+        resultCard.addView(sourcesTitle, lp(top = 14))
         resultCard.addView(sources, lp(top = 4))
+        itemsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        resultCard.addView(itemsBox, lp(top = 8))
         inner.addView(resultCard, lp(top = 12))
 
         inner.addView(text("WAS EL JEFE GERADE TUT", 12f, dim, bold = true), lp(top = 16))
@@ -229,6 +245,11 @@ class MainActivity : Activity() {
         tools.addView(button("Einstellungen", false) { showSettings() }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(6) })
         tools.addView(button("Schlafen", false) { sleep() }, LinearLayout.LayoutParams(0, dp(46), 1f))
         inner.addView(tools, lp(top = 8))
+        val tools2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tools2.addView(button("Gmail", false) { showGmailSetup(null) }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(6) })
+        tools2.addView(button("Steuerung", false) { showControlSetup() }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(6) })
+        tools2.addView(button("Hilfe", false) { runOrder("hilfe") }, LinearLayout.LayoutParams(0, dp(46), 1f))
+        inner.addView(tools2, lp(top = 6))
 
         // Eingabezeile unten
         val bar = LinearLayout(this).apply {
@@ -402,6 +423,11 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_MIC && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) listen()
+        if (requestCode == REQ_PERM) {
+            val retry = retryAfterPermission; retryAfterPermission = null
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && retry != null && awake) runCommand(retry)
+            else if (retry != null) finishWith("Ohne diese Berechtigung geht das leider nicht.")
+        }
     }
 
     private fun say(s: String) {
@@ -416,17 +442,20 @@ class MainActivity : Activity() {
         if (!awake || raw.isBlank()) return
         if (job?.isActive == true) return
         hideKeyboard()
-        val order = Order.parse(raw)
+        when (val cmd = Router.route(raw)) {
+            is Command.Web -> runWeb(cmd.order)
+            else -> runCommand(cmd)
+        }
+    }
+
+    private fun runWeb(order: Order) {
         val logLines = ArrayDeque<String>()
         fun log(s: String) = main.post {
             logLines.addLast(s); while (logLines.size > 14) logLines.removeFirst()
             logView.text = logLines.joinToString("\n")
             Log.add(s)
         }
-        resultCard.visibility = View.VISIBLE
-        answerTitle.text = "ANTWORT"
-        answer.text = "…"
-        sources.text = ""
+        showResult("ANTWORT", "…")
         orb.mood = OrbView.Mood.WORK
         status.text = "arbeitet …"
         goButton.text = "Stopp"
@@ -449,6 +478,7 @@ class MainActivity : Activity() {
                     return@launch
                 }
                 showSources(useful)
+                sourcesTitle.visibility = View.VISIBLE
                 val excerpts = Summarizer.excerpts(useful, order.keywords, 14)
                 val short = Summarizer.shortAnswer(excerpts)
                 answerTitle.text = "KURZFASSUNG (OHNE KI)"
@@ -525,6 +555,278 @@ class MainActivity : Activity() {
         sources.text = android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_COMPACT)
     }
 
+    // ---------------- Handy, Gmail, Steuerung ----------------
+
+    private fun showResult(title: String, body: String) {
+        resultCard.visibility = View.VISIBLE
+        answerTitle.text = title
+        answer.text = body
+        sources.text = ""
+        sourcesTitle.visibility = View.GONE
+        itemsBox.removeAllViews()
+    }
+
+    private fun finishWith(text: String) {
+        answer.text = text
+        say(text)
+        orb.mood = OrbView.Mood.AWAKE
+        status.text = "wach · was soll ich herausfinden?"
+    }
+
+    private fun runCommand(cmd: Command) {
+        orb.mood = OrbView.Mood.WORK
+        status.text = "erledigt das …"
+        when (cmd) {
+            is Command.Help -> { showResult("WAS ICH KANN", HELP); orb.mood = OrbView.Mood.AWAKE; status.text = "wach"; return }
+            is Command.SortMail -> { sortMail(); return }
+            is Command.NewMail -> { newMail(); return }
+            is Command.Tap, is Command.Navigate, is Command.Control -> { control(cmd); return }
+            else -> {}
+        }
+        showResult("ERLEDIGT", "…")
+        job = scope.launch {
+            val r = try {
+                withContext(Dispatchers.IO) {
+                    when (cmd) {
+                        is Command.OpenApp -> phone.openApp(cmd.name)
+                        is Command.Alarm -> phone.alarm(cmd.hour, cmd.minute, cmd.label)
+                        is Command.Timer -> phone.timer(cmd.seconds)
+                        is Command.Torch -> phone.torch(cmd.on)
+                        Command.Battery -> phone.battery()
+                        is Command.Agenda -> phone.agenda(cmd.day)
+                        is Command.AddEvent -> phone.addEvent(cmd.title, cmd.day, cmd.hour, cmd.minute)
+                        is Command.Call -> phone.call(cmd.name)
+                        is Command.Sms -> phone.sms(cmd.name, cmd.text)
+                        is Command.FindFiles -> phone.findFiles(cmd.query, cmd.extension)
+                        is Command.Photos -> phone.photos(cmd.day)
+                        Command.CleanDownloads -> phone.cleanDownloads()
+                        else -> ToolResult("Das kann ich noch nicht.")
+                    }
+                }
+            } catch (e: Exception) {
+                ToolResult("Das ging schief: ${e.message}")
+            }
+            if (r.needsPermission != null) { askPermission(r.needsPermission, cmd); answer.text = r.text; orb.mood = OrbView.Mood.AWAKE; return@launch }
+            finishWith(r.text)
+            showItems(r.items)
+            r.confirm?.let { askConfirm(it) }
+        }
+    }
+
+    private fun askPermission(p: String, retry: Command) {
+        retryAfterPermission = retry
+        if (p == PhoneTools.PERM_ALL_FILES) {
+            AlertDialog.Builder(this)
+                .setTitle("Zugriff auf alle Dateien")
+                .setMessage("Damit El Jefe Dateien finden und Downloads aufräumen kann, schalte im nächsten Fenster „Zugriff auf alle Dateien erlauben“ ein. Gelöscht wird nie ohne deine Bestätigung.")
+                .setPositiveButton("Öffnen") { _, _ ->
+                    stayAwakeOnce = true
+                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Abbrechen", null).show()
+        } else {
+            requestPermissions(arrayOf(p), REQ_PERM)
+        }
+    }
+
+    private fun askConfirm(c: Confirm) {
+        AlertDialog.Builder(this)
+            .setTitle("Bestätigen")
+            .setMessage(c.question)
+            .setPositiveButton(c.yes) { _, _ ->
+                scope.launch {
+                    val t = try { withContext(Dispatchers.IO) { c.action() } } catch (e: Exception) { "Ging nicht: ${e.message}" }
+                    finishWith(t)
+                }
+            }
+            .setNegativeButton("Nein") { _, _ -> finishWith("Okay, nichts gemacht.") }
+            .show()
+    }
+
+    private fun showItems(items: List<Item>) {
+        itemsBox.removeAllViews()
+        items.take(40).forEach { item ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(7), 0, dp(7))
+                setOnClickListener { openItem(item) }
+            }
+            row.addView(text(item.label, 15f, fg))
+            if (item.detail.isNotBlank()) row.addView(text(item.detail, 12f, dim))
+            itemsBox.addView(row)
+        }
+    }
+
+    private fun openItem(item: Item) {
+        try {
+            val uri = item.uri ?: item.file?.let { androidx_fileUri(it) } ?: return
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, item.mime ?: contentResolver.getType(uri) ?: "*/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) {
+            toast("Keine App zum Öffnen gefunden.")
+        }
+    }
+
+    /** Datei über den MediaStore öffnen (funktioniert ohne eigenen FileProvider). */
+    private fun androidx_fileUri(f: java.io.File): Uri? {
+        val col = android.provider.MediaStore.Files.getContentUri("external")
+        contentResolver.query(col, arrayOf(android.provider.MediaStore.Files.FileColumns._ID),
+            "${android.provider.MediaStore.Files.FileColumns.DATA} = ?", arrayOf(f.absolutePath), null)?.use {
+            if (it.moveToFirst()) return android.content.ContentUris.withAppendedId(col, it.getLong(0))
+        }
+        return null
+    }
+
+    // ---- Gmail ----
+
+    private fun sortMail() {
+        if (!gmail.configured) { showGmailSetup(Command.SortMail); finishWith("Erst Gmail verbinden."); return }
+        showResult("GMAIL SORTIEREN", "Lese deinen Posteingang (letzte 14 Tage) …")
+        job = scope.launch {
+            try {
+                val useAi = prefs.useAi && ai.modelFile != null
+                var aiCount = 0
+                val plan = withContext(Dispatchers.IO) {
+                    gmail.plan(ai = if (!useAi) null else { m ->
+                        if (aiCount++ >= 15 || !ai.ensureLoaded()) null
+                        else MailCategory.fromWord(ai.generate(MailRules.aiPrompt(m)) {}.lines().firstOrNull().orEmpty())
+                    })
+                }
+                if (plan.mails.isEmpty()) { finishWith("Keine Mails aus den letzten 14 Tagen im Posteingang."); return@launch }
+                val groups = plan.byCategory()
+                answer.text = "${plan.mails.size} Mails gelesen:\n" + groups.entries.joinToString("\n") { (c, l) -> "• ${c.label}: ${l.size}" }
+                showItems(plan.mails.take(40).map { (m, c) -> Item("${c.label}: ${m.subject}", m.fromName, null) })
+                orb.mood = OrbView.Mood.AWAKE
+                status.text = "wartet auf deine Freigabe"
+                showMailPlan(plan)
+            } catch (e: Exception) {
+                finishWith("Gmail: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun showMailPlan(plan: Gmail.Plan) {
+        val groups = plan.byCategory()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
+        box.addView(TextView(this).apply {
+            textSize = 13f
+            text = "Jede Mail bekommt ein Label „El Jefe/…“. Angehakte Gruppen nehme ich zusätzlich aus dem Posteingang " +
+                "(archivieren, nicht löschen: sie bleiben unter „Alle Nachrichten“ und dem Label)."
+        })
+        val checks = groups.keys.associateWith { c ->
+            android.widget.CheckBox(this).apply {
+                text = "${c.label} (${groups[c]!!.size}) aus dem Posteingang nehmen"
+                isChecked = c.archiveByDefault
+            }
+        }
+        checks.values.forEach { box.addView(it) }
+        AlertDialog.Builder(this)
+            .setTitle("${plan.mails.size} Mails sortieren?")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Sortieren") { _, _ ->
+                val archive = checks.filterValues { it.isChecked }.keys
+                answer.text = "Sortiere …"
+                orb.mood = OrbView.Mood.WORK
+                job = scope.launch {
+                    val r = try {
+                        withContext(Dispatchers.IO) { gmail.apply(plan, archive) { p -> main.post { answer.text = "Sortiere … $p" } } }
+                    } catch (e: Exception) { "Gmail: ${e.message}" }
+                    finishWith(r)
+                }
+            }
+            .setNegativeButton("Nichts ändern") { _, _ -> finishWith("Okay, im Postfach bleibt alles, wie es war.") }
+            .show()
+    }
+
+    private fun newMail() {
+        if (!gmail.configured) { showGmailSetup(Command.NewMail); finishWith("Erst Gmail verbinden."); return }
+        showResult("NEUE MAILS", "Schaue nach …")
+        job = scope.launch {
+            try {
+                val (count, list) = withContext(Dispatchers.IO) { gmail.unread() }
+                val text = if (count == 0) "Keine ungelesenen Mails." else
+                    "$count ungelesene Mail${if (count == 1) "" else "s"}. Zuletzt von " +
+                        list.take(3).joinToString(", ") { it.fromName } + "."
+                finishWith(text)
+                showItems(list.map { Item(it.subject, "${it.fromName} · ${MailRules.classify(it).label}", null) })
+            } catch (e: Exception) {
+                finishWith("Gmail: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun showGmailSetup(then: Command?) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
+        box.addView(TextView(this).apply {
+            textSize = 13f
+            movementMethod = LinkMovementMethod.getInstance()
+            text = android.text.Html.fromHtml(
+                "El Jefe braucht ein <b>App-Passwort</b> (nicht dein normales Passwort):<br>" +
+                    "1. Bestätigung in zwei Schritten muss an sein.<br>" +
+                    "2. <a href=\"https://myaccount.google.com/apppasswords\">myaccount.google.com/apppasswords</a> öffnen, Name „El Jefe“, Erstellen.<br>" +
+                    "3. Die 16 Zeichen hier einfügen.<br><br>Gespeichert wird verschlüsselt nur auf diesem Handy. Gesendet wird es nur an Gmail. " +
+                    "Widerrufen kannst du es jederzeit auf derselben Seite.",
+                android.text.Html.FROM_HTML_MODE_COMPACT,
+            )
+        })
+        val addr = EditText(this).apply { hint = "deine.adresse@gmail.com"; inputType = InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; setText(gmail.address ?: "") }
+        val pw = EditText(this).apply { hint = "App-Passwort (16 Zeichen)"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        box.addView(addr); box.addView(pw)
+        val b = AlertDialog.Builder(this)
+            .setTitle(if (gmail.configured) "Gmail (verbunden)" else "Gmail verbinden")
+            .setView(box)
+            .setPositiveButton("Verbinden") { _, _ ->
+                val a = addr.text.toString().trim(); val p = pw.text.toString().replace(" ", "")
+                if (!a.contains("@") || p.length < 12) { toast("Adresse oder App-Passwort fehlt."); return@setPositiveButton }
+                gmail.save(a, p)
+                scope.launch {
+                    val err = withContext(Dispatchers.IO) { gmail.test() }
+                    if (err != null) { gmail.forget(); toast(err) }
+                    else { toast("Gmail verbunden."); if (then != null && awake) runCommand(then) }
+                }
+            }
+            .setNegativeButton("Abbrechen", null)
+        if (gmail.configured) b.setNeutralButton("Trennen") { _, _ -> gmail.forget(); toast("Gmail getrennt. Das App-Passwort bitte auch bei Google widerrufen.") }
+        b.show()
+    }
+
+    // ---- Steuerung ----
+
+    private fun control(cmd: Command) {
+        val svc = ControlService.instance
+        if (svc == null) { showControlSetup(); finishWith("Erst die Bedienungshilfe einschalten."); return }
+        if (cmd is Command.Control && (ai.modelFile == null || !prefs.useAi)) {
+            finishWith("Für „Alles steuern“ brauche ich die lokale KI. Einfache Befehle gehen auch so: „tippe auf …“, „zurück“, „scroll runter“.")
+            return
+        }
+        showResult("STEUERUNG", "Ich übernehme. Unten erscheint eine Leiste mit „Stopp“.")
+        val done: (String) -> Unit = { r -> main.post { answer.text = r; Log.add(r) } }
+        moveTaskToBack(true)
+        when (cmd) {
+            is Command.Control -> svc.startTask(cmd.goal, cmd.app, done)
+            else -> svc.quick(cmd, done)
+        }
+    }
+
+    private fun showControlSetup() {
+        val on = ControlService.instance != null
+        AlertDialog.Builder(this)
+            .setTitle("Handy steuern")
+            .setMessage(
+                (if (on) "Die Bedienungshilfe ist an.\n\n" else "") +
+                    "Damit El Jefe tippen, schreiben und wischen kann, braucht er die Bedienungshilfe:\n" +
+                    "Einstellungen → Bedienungshilfen → Installierte Apps → El Jefe → einschalten.\n\n" +
+                    "Ausgegraut („Eingeschränkte Einstellung“)? Dann zuerst: Einstellungen → Apps → El Jefe → ⋮ → „Eingeschränkte Einstellungen zulassen“.\n\n" +
+                    "Sicherheit: El Jefe steuert nur, wenn du ihn mit dem Geheimcode geweckt und einen Auftrag gegeben hast. Knöpfe wie Senden, Kaufen, Löschen oder Bezahlen drückt er nur nach deinem „Erlauben“. Die Bedienungshilfe kann alles auf dem Bildschirm lesen. Schalte sie aus, wenn du sie nicht brauchst.\n\n" +
+                    "Beispiele: „steuer in Spotify: spiel meine Lieblingssongs“, „tippe auf Einstellungen“, „scroll runter“, „zurück“."
+            )
+            .setPositiveButton(if (on) "OK" else "Einstellungen öffnen") { _, _ ->
+                if (!on) { stayAwakeOnce = true; startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            }
+            .setNegativeButton("Später", null)
+            .show()
+    }
+
     // ---------------- KI-Modell ----------------
 
     private fun refreshAiInfo() {
@@ -591,6 +893,7 @@ class MainActivity : Activity() {
                 }
             }
             dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                stayAwakeOnce = true
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
                 }, REQ_PICK)
@@ -704,6 +1007,7 @@ class MainActivity : Activity() {
         inputType = if (password) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
         setSingleLine(true)
+        typeface = Typeface.DEFAULT // Passwortfelder nehmen sonst eine Schreibmaschinen-Schrift
     }
 
     private fun button(label: String, primary: Boolean, onClick: () -> Unit) = Button(this).apply {
@@ -746,5 +1050,19 @@ class MainActivity : Activity() {
         const val EXTRA_LISTEN = "listen"
         private const val REQ_MIC = 1
         private const val REQ_PICK = 2
+        private const val REQ_PERM = 3
+
+        val HELP = """
+            |Web: „such nach …“, „was gibt es Neues zu …“, eine Adresse wie „heise.de“
+            |Apps: „öffne Spotify“
+            |Wecker & Timer: „Wecker um 6:30“, „Timer 10 Minuten“
+            |Licht & Akku: „Taschenlampe an“, „Akku“
+            |Kalender: „Was steht morgen an?“, „Trag Zahnarzt Freitag um 10 Uhr ein“
+            |Kontakte: „Ruf Mama an“, „SMS an Tom: bin gleich da“
+            |Dateien: „Finde PDF Versicherung“, „Zeig Fotos von gestern“, „Downloads aufräumen“
+            |Gmail: „Sortier meine Mails“, „Neue Mails?“
+            |Steuern: „steuer in YouTube: such nach Lofi“, „tippe auf Einstellungen“, „scroll runter“, „zurück“
+            |Schlafen: Knopf „Schlafen“ oder aufs Auge tippen
+        """.trimMargin()
     }
 }

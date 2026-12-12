@@ -9,7 +9,7 @@ import java.io.File
  * Die lokale KI: ein kleines Sprachmodell (MediaPipe, .task-Datei), das komplett
  * auf dem Handy läuft. Ohne Modell-Datei gibt es nur die Kurzfassung ohne KI.
  */
-class LocalAi(private val context: Context) {
+class LocalAi private constructor(private val context: Context) {
 
     private var engine: LlmInference? = null
     private var loadedPath: String? = null
@@ -52,6 +52,7 @@ class LocalAi(private val context: Context) {
     }
 
     /** Antwort Stück für Stück; [onPartial] bekommt jeweils den bisherigen Gesamttext. */
+    @Synchronized
     fun generate(prompt: String, onPartial: (String) -> Unit): String {
         val e = engine ?: error("Modell nicht geladen")
         val session = LlmInferenceSession.createFromOptions(
@@ -83,6 +84,12 @@ class LocalAi(private val context: Context) {
     }
 
     companion object {
+        @Volatile private var shared: LocalAi? = null
+
+        /** Eine gemeinsame KI für App und Bedienungshilfe (das Modell braucht viel Speicher). */
+        fun get(context: Context): LocalAi =
+            shared ?: synchronized(this) { shared ?: LocalAi(context.applicationContext).also { shared = it } }
+
         /** Denk-Abschnitte (Qwen3 u. a.) und Steuerzeichen entfernen. */
         fun clean(s: String): String =
             s.replace(Regex("(?s)<think>.*?(</think>|$)"), "")
