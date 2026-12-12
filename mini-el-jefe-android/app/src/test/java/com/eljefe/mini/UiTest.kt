@@ -35,6 +35,9 @@ class UiTest {
     }
 
     @Test fun wakeWithCodeAndRunCommand() {
+        // wie ein Galaxy S26 Ultra mit 12 GB (Android meldet ca. 11,2 GB)
+        val am = org.robolectric.RuntimeEnvironment.getApplication().getSystemService(android.app.ActivityManager::class.java)!!
+        org.robolectric.Shadows.shadowOf(am).setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply { totalMem = 11_200_000_000L })
         val ctl = Robolectric.buildActivity(MainActivity::class.java).setup()
         val a = ctl.get()
         val root = a.window.decorView

@@ -163,18 +163,26 @@ class DownloadTest {
 class HuggingFaceAndGmailParseTest {
     private fun res(name: String) = javaClass.classLoader!!.getResource(name)!!.readText()
 
-    @Test fun picksQwenFile() {
-        val c = ModelStore.candidateFrom("litert-community/Qwen2.5-1.5B-Instruct", res("hf-qwen1.5b.json"))
+    @Test fun picksGemmaFile() {
+        val c = ModelStore.candidateFrom(ModelStore.STRONG, res("hf-gemma4-e4b.json"))
         assertNotNull(c)
-        assertEquals("Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task", c!!.file)
-        assertEquals(1598556720L, c.size)
-        assertTrue(c.url.startsWith("https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/"))
-        val small = ModelStore.candidateFrom(ModelStore.SMALL, res("hf-qwen0.5b.json"))
-        assertEquals("Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task", small!!.file)
+        assertEquals("gemma-4-E4B-it.litertlm", c!!.file)
+        assertEquals(3_659_530_240L, c.size)
+        assertEquals(ModelStore.STRONG.sha256, c.sha256)
+        assertTrue(c.url.startsWith("https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/"))
+        val fast = ModelStore.candidateFrom(ModelStore.FAST, res("hf-gemma4-e2b.json"))
+        assertEquals(ModelStore.FAST.size, fast!!.size)
+        assertEquals(ModelStore.FAST.sha256, fast.sha256)
     }
 
-    @Test fun gatedIsSkipped() {
-        assertNull(ModelStore.candidateFrom("x/y", """{"gated":"auto","siblings":[{"rfilename":"a_q8_ekv1280.task","size":1}]}"""))
+    @Test fun gatedOrMissingIsSkipped() {
+        assertNull(ModelStore.candidateFrom(ModelStore.STRONG, """{"gated":"auto","siblings":[{"rfilename":"gemma-4-E4B-it.litertlm","size":1}]}"""))
+        assertNull(ModelStore.candidateFrom(ModelStore.STRONG, """{"gated":false,"siblings":[{"rfilename":"other.litertlm","size":1}]}"""))
+    }
+
+    @Test fun checksum() {
+        val f = File.createTempFile("sha", ".bin").apply { writeText("abc"); deleteOnExit() }
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", ModelStore.sha256(f))
     }
 
     @Test fun gmailMessage() {

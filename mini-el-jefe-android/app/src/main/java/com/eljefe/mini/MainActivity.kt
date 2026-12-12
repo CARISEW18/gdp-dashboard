@@ -548,6 +548,7 @@ class MainActivity : Activity() {
 
     private fun cancelJob() {
         job?.cancel()
+        ai.cancel()
         tts?.stop()
     }
 
@@ -939,13 +940,20 @@ class MainActivity : Activity() {
         val s = ModelDownloadService.State
         aiInfo.text = when {
             s.running -> "KI-Modell wird geladen: ${ModelDownloadService.progressText()}"
-            f != null -> "Lokale KI: ${f.name.substringBefore('_').substringBefore(".task")} (${mb(f.length())}) · ${if (prefs.useAi) "an" else "aus"}"
+            f != null -> "Lokale KI: ${modelTitle(f)} · ${if (prefs.useAi) "an" else "aus"}" +
+                (if (ai.backend.isNotBlank()) " · ${ai.backend}" else "")
             ModelStore.partial(this) != null -> "KI-Download angehalten. Unter „KI-Modell“ → „Weiter“."
+            ModelStore.legacy(this).isNotEmpty() -> "Neue KI verfügbar: Gemma 4. Unter „KI-Modell“ laden."
             else -> "Noch kein KI-Modell: El Jefe liefert eine Kurzfassung ohne KI."
         }
     }
 
+    private fun modelTitle(f: java.io.File) = ModelStore.choiceFor(f.name)?.title ?: f.name.removeSuffix(ModelStore.EXT)
+
     private fun showModelDialog() {
+        val ram = ModelStore.ramGb(this)
+        val best = ModelStore.recommended(ram)
+        val other = ModelStore.CHOICES.first { it != best }
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
         val info = TextView(this).apply { textSize = 14f; setTextIsSelectable(true) }
         box.addView(info)
@@ -961,20 +969,20 @@ class MainActivity : Activity() {
             .setPositiveButton("Herunterladen", null)
             .setNegativeButton("Schließen", null)
             .create()
-        val small = extra("Kleines Modell laden (550 MB, schneller, einfacher)") { startModelDownload(small = true, info) }
-        val pick = extra("Modell-Datei vom Handy wählen (.task)") {
+        val alt = extra("Stattdessen ${other.title} laden (${mb(other.size)})") { startModelDownload(other, info) }
+        val pick = extra("Modell-Datei vom Handy wählen (.litertlm)") {
             stayAwakeOnce = true
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }, REQ_PICK)
             dlg.dismiss()
         }
         val browser = extra("Im Browser herunterladen (Notlösung)") {
-            val c = ModelStore.partial(this)?.first
-            val url = c?.url ?: "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task?download=true"
+            val url = ModelStore.partial(this)?.first?.url ?: with(ModelStore) { best.candidate().url }
             AlertDialog.Builder(this).setTitle("Im Browser laden")
                 .setMessage("Der Browser lädt die Datei nach „Downloads“. Danach hier „Modell-Datei vom Handy wählen“ tippen und sie auswählen.")
                 .setPositiveButton("Browser öffnen") { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                 .setNegativeButton("Abbrechen", null).show()
         }
+        val gpu = extra("Grafikchip wieder versuchen") { ai.resetBackends(); toast("Beim nächsten Auftrag startet die KI wieder auf dem Grafikchip.") }
         val del = extra("Modell löschen") {
             AlertDialog.Builder(this).setMessage("KI-Modell vom Handy löschen?")
                 .setPositiveButton("Löschen") { _, _ -> ai.close(); ModelStore.delete(this); refreshAiInfo() }
@@ -985,27 +993,51 @@ class MainActivity : Activity() {
             val f = ai.modelFile
             val s = ModelDownloadService.State
             val partial = ModelStore.partial(this)
+            val legacy = ModelStore.legacy(this)
             info.text = buildString {
-                append("Das Modell läuft komplett auf dem Handy, ohne Internet und ohne Konto.\n\n")
+                append("Läuft komplett auf dem Handy, ohne Internet und ohne Konto. ")
+                if (ram > 0.5) append("Arbeitsspeicher: ${String.format(Locale.GERMANY, "%.0f", ram)} GB.")
+                append("\n\n")
                 when {
-                    s.running -> append("Lädt ${s.file.substringBefore('_')}:\n${ModelDownloadService.progressText()}\n\nLäuft weiter, auch wenn du die App verlässt (siehe Benachrichtigung).")
+                    s.running -> append("Lädt ${ModelStore.choiceFor(s.file)?.title ?: s.file}:\n${ModelDownloadService.progressText()}\n\nLäuft weiter, auch wenn du die App verlässt (siehe Benachrichtigung).")
                     s.error != null && !s.finished -> append("⚠ ${s.error}")
-                    f != null -> append("✅ Installiert: ${f.name}\n${mb(f.length())}, Gedächtnis ${ModelStore.contextTokens(f.name)} Token")
-                    partial != null -> append("Angefangen: ${mb(partial.second)} von ${mb(partial.first.size)}. „Weiter“ setzt dort fort.")
-                    else -> append("Noch kein Modell. „Herunterladen“ holt Qwen 2.5 (1,5B, ca. 1,6 GB) von Hugging Face. Am besten im WLAN.")
+                    f != null -> {
+                        append("✅ Installiert: ${modelTitle(f)} (${mb(f.length())})\n")
+                        ModelStore.choiceFor(f.name)?.let { append(it.blurb).append('\n') }
+                        append("Gedächtnis: ${ai.maxTokens} Token")
+                    }
+                    partial != null -> append("Angefangen: ${ModelStore.choiceFor(partial.first.file)?.title ?: partial.first.file}, ${mb(partial.second)} von ${mb(partial.first.size)}. „Weiter“ setzt dort fort.")
+                    else -> {
+                        append("Empfohlen für dein Handy: ${best.title} von Google (${mb(best.size)}).\n${best.blurb}\n\n")
+                        append("„${best.title} laden“ holt es von Hugging Face, am besten im WLAN. Danach prüft El Jefe die Datei auf Fehler.")
+                        if (legacy.isNotEmpty()) append("\n\nDas alte Modell (Qwen 2.5, ${mb(legacy.sumOf { it.length() })}) wird danach gelöscht, die neue KI braucht es nicht.")
+                    }
                 }
-                if (f != null && !s.running) append("\n\nLaden auf: ${if (ai.backend.isBlank()) "beim ersten Auftrag" else ai.backend}")
+                if (f != null && !s.running) {
+                    append("\n\nRechnet auf: ${ai.backend.ifBlank { "startet beim ersten Auftrag" }}")
+                    if (ai.loadSeconds > 0) append(" (Start ${ai.loadSeconds} s)")
+                    if (prefs.aiBroken.isNotEmpty()) append("\nDer Grafikchip ist hier einmal abgestürzt, deshalb nimmt El Jefe den Prozessor (etwas langsamer).")
+                }
             }
             bar.visibility = if (s.running) View.VISIBLE else View.GONE
-            if (s.total > 0) bar.progress = (s.done * 1000 / s.total).toInt() else bar.isIndeterminate = s.running
+            if (s.total > 0) { bar.isIndeterminate = false; bar.progress = (s.done * 1000 / s.total).toInt() } else bar.isIndeterminate = s.running
             dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
                 visibility = if (f != null && !s.running && partial == null) View.GONE else View.VISIBLE
-                text = when { s.running -> "Anhalten"; partial != null -> "Weiter"; else -> "Herunterladen" }
+                text = when { s.running -> "Anhalten"; partial != null -> "Weiter"; else -> "${best.title} laden" }
             }
-            small.visibility = if (s.running || f != null) View.GONE else View.VISIBLE
+            val installed = f?.let { ModelStore.choiceFor(it.name) }
+            alt.text = if (installed == null) "Stattdessen ${other.title} laden (${mb(other.size)})"
+            else ModelStore.CHOICES.first { it != installed }.let { "Wechseln zu ${it.title} (${mb(it.size)})" }
+            alt.visibility = if (s.running || partial != null) View.GONE else View.VISIBLE
             browser.visibility = if (f != null) View.GONE else View.VISIBLE
+            gpu.visibility = if (f != null && prefs.aiBroken.isNotEmpty()) View.VISIBLE else View.GONE
             del.visibility = if (f != null || partial != null) View.VISIBLE else View.GONE
             pick.isEnabled = !s.running
+        }
+        alt.setOnClickListener {
+            val installed = ai.modelFile?.let { ModelStore.choiceFor(it.name) }
+            val target = if (installed == null) other else ModelStore.CHOICES.first { it != installed }
+            startModelDownload(target, info)
         }
         dlg.setOnShowListener {
             update()
@@ -1016,7 +1048,7 @@ class MainActivity : Activity() {
                 when {
                     s.running -> ModelDownloadService.cancel(this)
                     partial != null -> { askNotifications(); ModelDownloadService.State.error = null; ModelDownloadService.start(this, partial.first) }
-                    else -> startModelDownload(small = false, info)
+                    else -> startModelDownload(best, info)
                 }
                 update()
             }
@@ -1025,21 +1057,17 @@ class MainActivity : Activity() {
         dlg.show()
     }
 
-    private fun startModelDownload(small: Boolean, info: TextView) {
+    private fun startModelDownload(choice: ModelStore.Choice, info: TextView) {
         if (ModelDownloadService.State.running) return
         askNotifications()
-        info.text = "Suche das Modell bei Hugging Face …"
+        info.text = "Frage Hugging Face nach ${choice.title} …"
         scope.launch {
             val notes = mutableListOf<String>()
-            val c = withContext(Dispatchers.IO) { ModelStore.findCandidate(small) { notes += it } }
-            if (c == null) {
-                info.text = "Hugging Face nicht erreichbar.\n" + notes.joinToString("\n") +
-                    "\n\nInternet prüfen oder „Im Browser herunterladen“."
-            } else {
-                ai.close()
-                ModelDownloadService.State.error = null
-                ModelDownloadService.start(this@MainActivity, c)
-            }
+            val c = withContext(Dispatchers.IO) { ModelStore.findCandidate(choice) { notes += it } }
+            notes.forEach { Log.add(it) }
+            ai.close()
+            ModelDownloadService.State.error = null
+            ModelDownloadService.start(this@MainActivity, c)
         }
     }
 
@@ -1062,9 +1090,10 @@ class MainActivity : Activity() {
         val uri: Uri = data?.data ?: return
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
-        } ?: "modell.task"
-        if (!name.endsWith(".task")) {
-            toast("Bitte eine .task-Datei wählen (MediaPipe-Modell).")
+        } ?: "modell.litertlm"
+        if (!name.endsWith(ModelStore.EXT)) {
+            toast(if (name.endsWith(".task")) "Das ist ein altes MediaPipe-Modell. El Jefe 1.2 braucht eine .litertlm-Datei (z. B. Gemma 4)."
+            else "Bitte eine .litertlm-Datei wählen.")
             return
         }
         ai.close()

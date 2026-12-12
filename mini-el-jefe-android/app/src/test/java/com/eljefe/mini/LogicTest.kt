@@ -164,17 +164,35 @@ class ControlAgentTest {
 }
 
 class ModelStoreTest {
-    @Test fun pick() {
-        val files = listOf(
-            "Qwen2.5-1.5B-Instruct_multi-prefill-seq_f32_ekv1280.task" to 6L,
-            "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task" to 1L,
-            "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task" to 2L,
-            "Qwen2.5-1.5B-Instruct_q8_ekv4096.web.task" to 2L,
-            "README.md" to 1L,
+    @Test fun choiceByRam() {
+        // Android meldet beim 12-GB-S26-Ultra ca. 11,2 GB
+        assertEquals(ModelStore.STRONG, ModelStore.recommended(11.2))
+        assertEquals(ModelStore.STRONG, ModelStore.recommended(7.4))
+        assertEquals(ModelStore.FAST, ModelStore.recommended(5.6))
+        assertEquals(ModelStore.STRONG, ModelStore.recommended(0.0)) // unbekannt
+        assertEquals(4096, ModelStore.contextTokens(11.2))
+        assertEquals(2048, ModelStore.contextTokens(5.6))
+        assertEquals(ModelStore.FAST, ModelStore.choiceFor("gemma-4-E2B-it.litertlm"))
+        assertNull(ModelStore.choiceFor("Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task"))
+        for (c in ModelStore.CHOICES) {
+            assertTrue(c.file.endsWith(ModelStore.EXT))
+            assertEquals(64, c.sha256.length)
+            assertTrue(c.size > 2_000_000_000L)
+        }
+        assertEquals(
+            "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm?download=true",
+            with(ModelStore) { ModelStore.STRONG.candidate().url },
         )
-        assertEquals("Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task", ModelStore.pickFile(files)!!.first)
-        assertEquals(4096, ModelStore.contextTokens("x_ekv4096.task"))
-        assertEquals(1280, ModelStore.contextTokens("model.task"))
+    }
+
+    @Test fun streamPieces() {
+        val sb = StringBuilder()
+        for (p in listOf("Die ", "Hauptstadt ", "ist ", "Paris [1].")) LocalAi.merge(sb, p)
+        assertEquals("Die Hauptstadt ist Paris [1].", sb.toString())
+        // liefert die Laufzeit den ganzen Text statt eines Stücks, wird nichts doppelt
+        LocalAi.merge(sb, "Die Hauptstadt ist Paris [1]. Mehr nicht.")
+        assertEquals("Die Hauptstadt ist Paris [1]. Mehr nicht.", sb.toString())
+        assertEquals("Antwort", LocalAi.clean("<think>hm</think> Antwort<end_of_turn>"))
     }
 
     @Test fun nameMatch() {

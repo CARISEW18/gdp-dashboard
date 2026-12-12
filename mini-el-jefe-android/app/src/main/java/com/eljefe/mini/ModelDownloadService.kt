@@ -34,6 +34,8 @@ class ModelDownloadService : Service() {
         @Volatile var error: String? = null
         @Volatile var finished = false
         @Volatile var cancel = false
+        /** Nach dem Laden wird die Datei geprüft (Prüfsumme). */
+        @Volatile var checking = false
     }
 
     private var worker: Thread? = null
@@ -48,6 +50,7 @@ class ModelDownloadService : Service() {
         val url = intent?.getStringExtra(EXTRA_URL) ?: return START_NOT_STICKY.also { stopSelf() }
         val name = intent.getStringExtra(EXTRA_FILE) ?: return START_NOT_STICKY.also { stopSelf() }
         val size = intent.getLongExtra(EXTRA_SIZE, 0L)
+        val sha = intent.getStringExtra(EXTRA_SHA).orEmpty()
         if (State.running) return START_NOT_STICKY
 
         createChannel()
@@ -55,12 +58,12 @@ class ModelDownloadService : Service() {
         startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
 
         State.running = true; State.file = name; State.error = null; State.finished = false
-        State.cancel = false; State.total = size; State.bytesPerSec = 0
-        worker = thread(name = "model-download") { runDownload(url, name, size) }
+        State.cancel = false; State.total = size; State.bytesPerSec = 0; State.checking = false
+        worker = thread(name = "model-download") { runDownload(url, name, size, sha) }
         return START_NOT_STICKY
     }
 
-    private fun runDownload(url: String, name: String, expected: Long) {
+    private fun runDownload(url: String, name: String, expected: Long, sha: String) {
         val dir = ModelStore.dir(this)
         val part = File(dir, "$name.part")
         val target = File(dir, name)
@@ -89,12 +92,28 @@ class ModelDownloadService : Service() {
             if (expected > 0 && part.length() != expected) {
                 throw IOException("Datei unvollständig (${PhoneTools.size(part.length())} von ${PhoneTools.size(expected)}). Tipp „Weiter“.")
             }
+            if (sha.isNotBlank()) {
+                State.checking = true
+                notifyProgress("Prüfe die Datei …")
+                val actual = ModelStore.sha256(part) { State.done = it; if (State.cancel) throw IOException("Angehalten") }
+                State.checking = false
+                if (!actual.equals(sha, ignoreCase = true)) {
+                    part.delete()
+                    Prefs(this).pendingFile = ""
+                    throw IOException("Die Datei kam beschädigt an (Prüfsumme falsch) und wurde gelöscht. Bitte noch einmal „Herunterladen“.")
+                }
+                Log.add("Prüfsumme stimmt: ${sha.take(12)}…")
+            }
             target.delete()
             if (!part.renameTo(target)) throw IOException("Konnte die Datei nicht fertigstellen.")
             Prefs(this).apply { modelName = name; pendingFile = "" }
+            // Andere Modelle (auch die alten .task-Dateien von 1.0/1.1) brauchen nur Platz.
+            dir.listFiles()?.filter { it.name != name && !it.name.endsWith(".part") }?.forEach { it.delete() }
+            LocalAi.get(this).resetBackends()
             State.finished = true
             finalNotification("KI-Modell ist bereit", "El Jefe kann jetzt richtig antworten.")
         } catch (e: Exception) {
+            State.checking = false
             State.error = if (State.cancel) "Angehalten. „Weiter“ setzt an derselben Stelle fort." else (e.message ?: e.javaClass.simpleName)
             Log.add("Modell-Download: ${State.error}")
             if (!State.cancel) finalNotification("KI-Download angehalten", State.error ?: "")
@@ -158,13 +177,15 @@ class ModelDownloadService : Service() {
         private const val EXTRA_URL = "url"
         private const val EXTRA_FILE = "file"
         private const val EXTRA_SIZE = "size"
+        private const val EXTRA_SHA = "sha"
 
         fun start(context: Context, c: ModelStore.Candidate) {
             context.startForegroundService(
                 Intent(context, ModelDownloadService::class.java)
-                    .putExtra(EXTRA_URL, c.url).putExtra(EXTRA_FILE, c.file).putExtra(EXTRA_SIZE, c.size),
+                    .putExtra(EXTRA_URL, c.url).putExtra(EXTRA_FILE, c.file).putExtra(EXTRA_SIZE, c.size)
+                    .putExtra(EXTRA_SHA, c.sha256),
             )
-            Prefs(context).apply { pendingRepo = c.repo; pendingFile = c.file; pendingSize = c.size }
+            Prefs(context).apply { pendingRepo = c.repo; pendingFile = c.file; pendingSize = c.size; pendingSha = c.sha256 }
         }
 
         fun cancel(context: Context) {
@@ -174,6 +195,7 @@ class ModelDownloadService : Service() {
 
         fun progressText(): String {
             val s = State
+            if (s.checking) return "Prüfe die Datei … ${if (s.total > 0) s.done * 100 / s.total else 0} %"
             val pct = if (s.total > 0) " (${s.done * 100 / s.total} %)" else ""
             val speed = if (s.bytesPerSec > 0) " · ${PhoneTools.size(s.bytesPerSec)}/s" else ""
             val eta = if (s.bytesPerSec > 0 && s.total > s.done) " · noch ca. ${PhoneTools.duration(((s.total - s.done) / s.bytesPerSec).toInt().coerceAtLeast(1))}" else ""

@@ -12,8 +12,8 @@ android {
         applicationId = "com.eljefe.mini"
         minSdk = 33
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         // The S26 Ultra is arm64; the other ABIs would only make the APK bigger.
         ndk { abiFilters += listOf("arm64-v8a") }
     }
@@ -43,8 +43,9 @@ android {
 
 dependencies {
     implementation("org.jsoup:jsoup:1.21.2")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("com.google.mediapipe:tasks-genai:0.10.35")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    // Googles neue Laufzeit für Sprachmodelle auf dem Handy (Nachfolger von MediaPipe LLM Inference).
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")
     implementation("com.google.android.gms:play-services-auth:21.6.0")
     implementation("com.sun.mail:android-mail:1.6.8")
     implementation("com.sun.mail:android-activation:1.6.8")

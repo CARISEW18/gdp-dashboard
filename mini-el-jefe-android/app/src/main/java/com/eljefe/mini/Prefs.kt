@@ -41,6 +41,22 @@ class Prefs(context: Context) {
         get() = sp.getLong("pending_size", 0)
         set(v) = sp.edit().putLong("pending_size", v).apply()
 
+    var pendingSha: String
+        get() = sp.getString("pending_sha", "")!!
+        set(v) = sp.edit().putString("pending_sha", v).apply()
+
+    /** Welcher Rechenweg zuletzt gestartet wurde („gpu“/„cpu“) – bleibt stehen, wenn die App dabei abstürzt. */
+    var aiStarting: String
+        get() = sp.getString("ai_starting", "")!!
+        set(v) {
+            sp.edit().putString("ai_starting", v).commit() // sofort schreiben: der Start kann die App abstürzen lassen
+        }
+
+    /** Rechenwege, die auf diesem Handy schon einmal abgestürzt sind (z. B. „gpu“). */
+    var aiBroken: Set<String>
+        get() = sp.getStringSet("ai_broken", emptySet())!!
+        set(v) = sp.edit().putStringSet("ai_broken", v).apply()
+
     companion object {
         const val DEFAULT_CODE = "El Jefe"
     }
