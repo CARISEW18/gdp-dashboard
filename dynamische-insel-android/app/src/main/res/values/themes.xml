@@ -9,6 +9,17 @@
         <item name="android:navigationBarColor">@color/bg</item>
     </style>
 
+    <!-- Antwort-Feld: durchsichtig über der aktuellen App, dunkel wie die Insel. -->
+    <style name="Theme.Insel.Reply" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:colorAccent">#0A84FF</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
     <style name="CardTitle">
         <item name="android:textSize">13sp</item>
         <item name="android:textColor">@color/text_secondary</item>

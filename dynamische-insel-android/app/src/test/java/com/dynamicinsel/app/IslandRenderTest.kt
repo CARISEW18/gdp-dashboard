@@ -69,6 +69,17 @@ class IslandRenderTest {
         override fun startRecording() { recordings++ }
         override fun launch(intent: android.content.Intent) { launched++ }
         override fun dismissNotifications(keys: List<String>) { dismissed += keys }
+        var torch = false
+        var torchToggles = 0
+        val timers = ArrayList<Int>()
+        val replied = ArrayList<String>()
+        override fun toggleTorch() { torch = !torch; torchToggles++ }
+        override fun torchOn() = torch
+        override fun startTimer(minutes: Int) { timers += minutes }
+        override fun reply(n: NoticeInfo) { replied += n.key }
+        override fun nextAlarm(): Long = java.util.Calendar.getInstance().apply {
+            add(java.util.Calendar.DAY_OF_YEAR, 1); set(java.util.Calendar.HOUR_OF_DAY, 7); set(java.util.Calendar.MINUTE, 0)
+        }.timeInMillis
     }
 
     private lateinit var host: FakeHost
@@ -328,12 +339,29 @@ class IslandRenderTest {
 
     /** Benachrichtigung aus der Leiste (für den Stapel). */
     private fun msg(key: String, app: String, title: String, text: String, agoMin: Int, color: Int,
-                    person: String? = null, sensitive: Boolean = false) = NoticeInfo(
+                    person: String? = null, sensitive: Boolean = false, reply: Boolean = false) = NoticeInfo(
         key = key, pkg = "demo.$key", appLabel = app,
         icon = if (person != null) person(person, color) else appIcon(color), iconIsPerson = person != null,
         title = title, text = text, contentIntent = null, autoCancel = true,
         postTime = System.currentTimeMillis() - agoMin * 60_000L, sensitive = sensitive, appIcon = appIcon(color),
+        reply = if (!reply) null else ReplyInfo(
+            android.app.PendingIntent.getBroadcast(this@IslandRenderTest.app, 0, android.content.Intent("test.reply"), android.app.PendingIntent.FLAG_MUTABLE),
+            arrayOf(android.app.RemoteInput.Builder("r").setLabel("Antworten").build()), "Antworten",
+        ),
+        markRead = if (!reply) null else android.app.PendingIntent.getBroadcast(this@IslandRenderTest.app, 1, android.content.Intent("test.read"), android.app.PendingIntent.FLAG_IMMUTABLE),
     )
+
+    /** Wie NotifListener: Uber-Eats-artige Lieferung, gerade unterwegs. */
+    private fun delivery(): LiveInfo {
+        val trip = TripParser.parse("com.ubercab.eats", "Dein Essen ist unterwegs", "Fahrer Max · E-Bike", listOf("8 Min. · Ankunft 19:48"))!!
+        return LiveInfo(
+            key = "eats", pkg = "com.ubercab.eats", kind = LiveKind.TRIP, appLabel = "Uber Eats",
+            appIcon = appIcon(0xFF06C167.toInt()), smallIcon = null, bigIcon = null, title = trip.status,
+            text = trip.detail.orEmpty(), shortText = null, color = NotifListener.brighten(0xFF06C167.toInt()), chrono = false,
+            chronoBase = 0, countDown = false, progress = 0, progressMax = 0, indeterminate = false,
+            actions = emptyList(), contentIntent = null, priority = 72, trip = trip,
+        )
+    }
 
     private fun inbox() = listOf(
         msg("n1", "Messenger", "Lena", "Bist du heute Abend dabei? Wir treffen uns um 19 Uhr beim Italiener am Markt.", 0, 0xFF34C759.toInt(), person = "L"),
@@ -481,6 +509,70 @@ class IslandRenderTest {
         tapIsland(); idle(1500); shot("32-bahn-ausgeklappt")
         swipeUp(); idle(1500)
         view.onLivesChanged(emptyList()); view.onMediaChanged(null); idle(1500)
+    }
+
+    @Test
+    fun unlockVolumeQuickTilesReplyDeliveryAndMusicSwipe() {
+        setup()
+        idle(1500)
+        // Entsperren: Schloss geht auf, danach wieder Ruhe.
+        view.onTransient(Content.Unlock); idle(700); shot("33-entsperren")
+        assertTrue(view.content is Content.Unlock)
+        idle(1500)
+        assertEquals(IslandView.Shape.IDLE, view.shape)
+
+        // Lautstärketasten: Balken in der Insel, gleitet zum neuen Wert.
+        view.onTransient(Content.Volume(AudioManager.STREAM_MUSIC, 8, 15)); idle(300)
+        view.onTransient(Content.Volume(AudioManager.STREAM_MUSIC, 10, 15)); idle(600); shot("34-lautstaerke")
+        assertTrue(view.content is Content.Volume)
+        idle(2000)
+        assertEquals(IslandView.Shape.IDLE, view.shape)
+
+        // Schnellzugriff: Taschenlampe an, Timer mit einem Tipp.
+        view.onOpenQuick(); idle(1500)
+        scene(0.25f)
+        val t = view.torchRect
+        tapAt(t.centerX(), t.centerY()); idle(400); shot("35-schnellzugriff-licht")
+        assertEquals(1, host.torchToggles)
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        val (chip, minutes) = view.timerRects[1]
+        tapAt(chip.centerX(), chip.centerY()); idle(1500)
+        assertEquals(listOf(10), host.timers)
+        assertEquals(minutes, 10)
+
+        // Nachricht mit „Antworten“ direkt in der Insel.
+        val m = msg("chat", "Messenger", "Lena", "Kommst du heute Abend mit ins Kino?", 0, 0xFF34C759.toInt(), person = "L", reply = true)
+        view.onNotice(m); idle(1200); shot("36-antworten")
+        scene(0.25f)
+        val rr = view.replyRects.single()
+        tapAt(rr.centerX(), rr.centerY()); idle(1500)
+        assertEquals(listOf("chat"), host.replied)
+        // Gesperrt: keine Antwort-Knöpfe.
+        view.setLocked(true)
+        view.onNotice(m); idle(1200); scene(0.25f)
+        assertTrue(view.replyRects.isEmpty())
+        view.setLocked(false)
+        idle(6000)
+
+        // Lieferung: kompakt Restzeit, aufgeklappt mit Schritten.
+        view.onLivesChanged(listOf(delivery())); idle(1500); shot("37-lieferung")
+        tapIsland(); idle(1500); shot("38-lieferung-ausgeklappt")
+        swipeUp(); idle(1500)
+        view.onLivesChanged(emptyList()); idle(1500)
+
+        // Musik kompakt nach links wischen → nächster Titel.
+        view.onMediaChanged(media()); idle(1500)
+        scene(0.25f)
+        val y = top + idleH / 2f
+        val x0 = cx + 40 * density
+        touch(MotionEvent.ACTION_DOWN, x0, y)
+        for (i in 1..8) { idle(16); touch(MotionEvent.ACTION_MOVE, x0 - 9 * density * i, y + 1f) }
+        shot("39-musik-wischen")
+        touch(MotionEvent.ACTION_UP, x0 - 72 * density, y + 1f)
+        idle(800)
+        assertEquals(1, view.lastSkip)
+        assertEquals(IslandView.Shape.COMPACT, view.shape)
+        view.onMediaChanged(null); idle(1500)
     }
 
     @Test

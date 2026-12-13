@@ -105,7 +105,7 @@ class LivePolicyTest {
 
     @Test
     fun priorities() {
-        val order = listOf(LiveKind.CALL_INCOMING, LiveKind.RECORDING, LiveKind.CALL, LiveKind.CHRONO, LiveKind.NAVIGATION, LiveKind.GENERIC, LiveKind.PROGRESS)
+        val order = listOf(LiveKind.CALL_INCOMING, LiveKind.RECORDING, LiveKind.CALL, LiveKind.CHRONO, LiveKind.NAVIGATION, LiveKind.TRIP, LiveKind.GENERIC, LiveKind.PROGRESS)
             .map { LivePolicy.priority(it, explicit = true) }
         assertEquals(order.sortedDescending(), order)
         assertTrue(LivePolicy.priority(LiveKind.GENERIC, true) > LivePolicy.priority(LiveKind.GENERIC, false))

@@ -184,7 +184,21 @@ class NotifListener : NotificationListenerService() {
             publicTitle = pubTitle,
             publicText = pubText,
             appIcon = app,
+            reply = replyOf(n),
+            markRead = n.actions.orEmpty().firstOrNull {
+                it.semanticAction == Notification.Action.SEMANTIC_ACTION_MARK_AS_READ && it.remoteInputs.isNullOrEmpty()
+            }?.actionIntent,
         )
+    }
+
+    /** Antwort-Aktion mit Freitext-Eingabe (Messenger). */
+    private fun replyOf(n: Notification): ReplyInfo? {
+        val acts = n.actions.orEmpty().filter { a ->
+            a.actionIntent != null && a.remoteInputs.orEmpty().any { it.allowFreeFormInput }
+        }
+        val a = acts.firstOrNull { it.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY } ?: acts.firstOrNull()
+            ?: return null
+        return ReplyInfo(a.actionIntent, a.remoteInputs, a.title?.toString()?.ifBlank { null } ?: "Antworten")
     }
 
     // ------------------------------------------------------------------ Hinweise
@@ -292,7 +306,7 @@ class NotifListener : NotificationListenerService() {
             ((ai?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM != 0)
         val hasTitle = !e.getCharSequence(Notification.EXTRA_TITLE).isNullOrBlank() ||
             !e.getCharSequence(Notification.EXTRA_TEXT).isNullOrBlank()
-        val kind = LivePolicy.kind(
+        var kind = LivePolicy.kind(
             LivePolicy.Input(
                 ongoing = ongoing, chrono = chrono, promoted = promoted, category = n.category,
                 progressMax = progMax, indeterminate = indeterminate, isCall = isCall, incoming = incoming,
@@ -318,13 +332,23 @@ class NotifListener : NotificationListenerService() {
         }
 
         val nav = if (kind == LiveKind.NAVIGATION) readNav(sbn, n, title, text) else null
+        // Lieferung oder Fahrt? (Uber, Lieferando, Wolt, Bolt …)
+        var trip = if (kind == LiveKind.GENERIC || kind == LiveKind.PROGRESS) {
+            TripParser.parse(sbn.packageName, title, text, extraTexts(n, text))
+        } else null
+        if (trip != null) {
+            kind = LiveKind.TRIP
+            val r = readRoute(n)
+            if (r != null) trip = trip.copy(fraction = r.fraction, stops = r.stops, segments = r.segments, tracker = r.tracker)
+        }
 
         val isCallKind = kind == LiveKind.CALL || kind == LiveKind.CALL_INCOMING
         val actions = n.actions.orEmpty()
             .filter { it.actionIntent != null && it.remoteInputs.isNullOrEmpty() && !it.title.isNullOrBlank() }
             .take(3)
-            .map { ActionInfo(it.title.toString(), if (isCallKind || nav != null) toneOf(it.title.toString()) else ActionInfo.NEUTRAL, it.actionIntent) }
+            .map { ActionInfo(it.title.toString(), if (isCallKind || nav != null || trip != null) toneOf(it.title.toString()) else ActionInfo.NEUTRAL, it.actionIntent) }
 
+        if (kind == LiveKind.TRIP && color == ORANGE) color = BLUE
         val priority = LivePolicy.priority(kind, explicitLive)
 
         return LiveInfo(
@@ -349,31 +373,33 @@ class NotifListener : NotificationListenerService() {
             contentIntent = n.contentIntent ?: n.fullScreenIntent,
             priority = priority,
             nav = nav,
+            trip = trip,
         )
     }
 
-    /** Route aus Texten, Pfeil-Bild und (Android 16) ProgressStyle der Navigations-Meldung. */
-    private fun readNav(sbn: StatusBarNotification, n: Notification, title: String, text: String): NavInfo {
+    private fun extraTexts(n: Notification, text: String): List<String?> {
         val e = n.extras
-        val extra = listOf(
+        return listOf(
             e.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
             e.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString(),
             e.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString(),
             e.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.takeIf { it.trim() != text },
         )
-        val short = e.getCharSequence("android.shortCriticalText")?.toString()
-        var nav = NavParser.parse(sbn.packageName, title, text, extra, short)
-        if (!nav.transit) nav = nav.copy(arrow = loadLarge(n))
+    }
 
-        // Fortschritt der Route: Android 16 ProgressStyle (Abschnitte, Halte, Symbol) oder klassisch.
+    /** Fortschritt einer Route/Lieferung: Android 16 ProgressStyle (Abschnitte, Punkte, Symbol) oder klassisch. */
+    private fun readRoute(n: Notification): NavInfo? {
+        val e = n.extras
+        var r: NavInfo? = null
+        val base = NavInfo(false, null, "", null, null, null, null, null, null)
         val max = e.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
-        if (max > 0) nav = nav.copy(fraction = (e.getInt(Notification.EXTRA_PROGRESS, 0).toFloat() / max).coerceIn(0f, 1f))
+        if (max > 0) r = base.copy(fraction = (e.getInt(Notification.EXTRA_PROGRESS, 0).toFloat() / max).coerceIn(0f, 1f))
         if (Build.VERSION.SDK_INT >= 36) {
             try {
                 val ps = Notification.Builder.recoverBuilder(this, n).style as? Notification.ProgressStyle
                 if (ps != null && !ps.isProgressIndeterminate) {
                     val total = ps.progressMax.coerceAtLeast(1).toFloat()
-                    nav = nav.copy(
+                    r = base.copy(
                         fraction = (ps.progress / total).coerceIn(0f, 1f),
                         stops = ps.progressPoints.map { NavInfo.Mark(it.position / total, it.color) },
                         segments = ps.progressSegments.map { NavInfo.Mark(it.length / total, it.color) },
@@ -383,6 +409,16 @@ class NotifListener : NotificationListenerService() {
             } catch (_: Exception) {
             }
         }
+        return r
+    }
+
+    /** Route aus Texten, Pfeil-Bild und (Android 16) ProgressStyle der Navigations-Meldung. */
+    private fun readNav(sbn: StatusBarNotification, n: Notification, title: String, text: String): NavInfo {
+        val short = n.extras.getCharSequence("android.shortCriticalText")?.toString()
+        var nav = NavParser.parse(sbn.packageName, title, text, extraTexts(n, text), short)
+        if (!nav.transit) nav = nav.copy(arrow = loadLarge(n))
+        val r = readRoute(n)
+        if (r != null) nav = nav.copy(fraction = r.fraction, stops = r.stops, segments = r.segments, tracker = r.tracker)
         return nav
     }
 

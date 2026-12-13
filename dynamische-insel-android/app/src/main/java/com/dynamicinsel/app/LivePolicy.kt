@@ -80,6 +80,7 @@ object LivePolicy {
         LiveKind.CALL -> 90
         LiveKind.CHRONO -> 80
         LiveKind.NAVIGATION -> 75
+        LiveKind.TRIP -> 72
         LiveKind.GENERIC -> if (explicit) 70 else 65
         LiveKind.PROGRESS -> 50
     }

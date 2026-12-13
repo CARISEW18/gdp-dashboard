@@ -31,6 +31,10 @@ class Prefs(context: Context) {
     val showQuick get() = bool(SHOW_QUICK, true)
     /** Alle Benachrichtigungen aus der Leiste sammeln sich in der Insel (wischen = löschen). */
     val stackNotifications get() = bool(STACK_NOTIFICATIONS, true)
+    /** Lautstärketasten zeigen einen Balken in der Insel statt des Samsung-Reglers. */
+    val volumeIsland get() = bool(VOLUME_ISLAND, true)
+    /** Schloss-Animation beim Entsperren. */
+    val showUnlock get() = bool(SHOW_UNLOCK, true)
 
     /** Pro App: automatisch / immer zeigen / aus. */
     fun appMode(pkg: String) = sp.getInt(APP_MODE_PREFIX + pkg, LivePolicy.MODE_AUTO)
@@ -82,6 +86,8 @@ class Prefs(context: Context) {
         const val LAST_REC_AT = "last_rec_at"
         const val STACK_NOTIFICATIONS = "stack_notifications"
         const val NOTES_CHOICE = "notes_choice"
+        const val VOLUME_ISLAND = "volume_island"
+        const val SHOW_UNLOCK = "show_unlock"
         const val NOTES_CHOICE_LABEL = "notes_choice_label"
         const val DEFAULT_WIDTH = 74
         const val DEFAULT_HEIGHT = 32

@@ -3,6 +3,18 @@
 Eine Android-App, die eine iPhone-ähnliche **Dynamische Insel** um die Frontkamera legt.
 Die Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
 
+**Neu in 1.7:**
+- **Antworten direkt in der Insel:** Nachrichten von WhatsApp, Signal, Telegram, SMS & Co. zeigen in der Insel die Knöpfe **„Antworten“** und **„Gelesen“**. „Antworten“ öffnet direkt unter der Insel ein Eingabefeld mit Tastatur. Die Antwort geht über die Antwort-Funktion der Benachrichtigung raus, ohne dass die App aufgeht. Danach zeigt die Insel kurz „Gesendet“. Auf dem Sperrbildschirm sind die Knöpfe ausgeblendet.
+- **Lautstärke in der Insel:** Beim Drücken der Lautstärketasten zeigt die Insel einen Balken mit Symbol (Medien, Klingelton, Anruf, Wecker) statt des Samsung-Reglers. Klingelt das Telefon, ist der Bildschirm aus oder die Insel ausgeblendet (z. B. Video im Querformat), regelt Android wie gewohnt. Lässt sich in den Einstellungen abschalten.
+- **Schnellzugriff erweitert:** Die leere Insel runterziehen zeigt jetzt auch **Taschenlampe** (an/aus), **Wecker** (mit dem nächsten gestellten Wecker, Tipp öffnet die Uhr-App) und **Timer mit einem Tipp: 5, 10 oder 15 Minuten**. Der Timer läuft in der Samsung-Uhr und erscheint dann als Countdown in der Insel.
+- **Lieferungen & Fahrten:** Bei Lieferando, Uber Eats, Wolt, Bolt Food, DoorDash, Deliveroo, Flink, Amazon, DHL bzw. Uber, Bolt, FREE NOW u. a. zeigt die Insel kompakt App und **Restzeit** („8 Min.“). Aufgeklappt stehen Stand, Fahrer und Ankunft, dazu vier Schritte (Bestellt → Zubereitung → Unterwegs → Da bzw. Gebucht → Anfahrt → Abholung → Fahrt). Andere Apps werden an Begriffen wie „Bestellung“, „Lieferung“ oder „Fahrer“ mit Zeitangabe erkannt.
+- **Entsperr-Animation:** Beim Entsperren geht in der Insel kurz ein Schloss auf, wie bei Face ID. Lässt sich abschalten.
+- **Musik per Wischen:** Die kompakte Insel mit Musik nach **links wischen = nächster Titel**, nach **rechts = vorheriger**. Die Insel folgt dem Finger und ein Pfeil zeigt, was passiert.
+- Der Schnellzugriff öffnet schon nach kurzem Runterziehen (gut 2 cm).
+- Neue Test-Knöpfe in der App: **„Lieferung“** und **„Entsperren“**. Die erste Test-Nachricht lässt sich beantworten.
+
+**Hinweis:** Für die Lautstärketasten braucht die Bedienungshilfe eine neue Fähigkeit. Falls der Balken nach dem Update nicht erscheint, „Dynamische Insel“ unter Einstellungen → Eingabehilfen einmal aus- und wieder einschalten.
+
 **Neu in 1.6:**
 - **Routen-Anzeige bei Navigation:** Läuft eine Navigation (Google Maps, Waze, HERE, OsmAnd, Organic Maps u. a., oder jede App mit Navigations-Meldung), zeigt die Insel kompakt den **Abbiegepfeil links und die Entfernung rechts** („300 m“). Aufgeklappt: großer Pfeil, Entfernung, Hinweis („Rechts abbiegen auf …“), darunter **Ankunft · Restzeit · Reststrecke** und ein **Routenbalken** mit deiner Position. Unter Android 16 übernimmt der Balken die Abschnitte (z. B. Verkehrslage) und Wegpunkte der App. Knöpfe wie „Beenden“ sind rot.
 - **Bahnfahrten (DB Navigator & Co.):** Bei einer laufenden Reisebegleitung zeigt die Insel kompakt einen **Zug und die Restzeit**. Aufgeklappt stehen Zug und Ziel, **nächster Halt**, **Gleis**, **Ankunft**, **Verspätung in Rot** und die Halte als Punkte auf der Strecke. Erkannt werden DB Navigator, VBB, MVG, HVV, RMV, VRR, SBB, ÖBB, Öffi, Trainline sowie Meldungen mit Zug-Begriffen (ICE, RE, S-Bahn, Gleis …).

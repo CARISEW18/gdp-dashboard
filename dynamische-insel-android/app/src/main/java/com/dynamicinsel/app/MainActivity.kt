@@ -86,6 +86,8 @@ class MainActivity : Activity() {
         addSwitch(show, "Anrufe, Timer & Live-Aktivitäten", "Anrufdauer, Countdown, Navigation, Downloads", Prefs.SHOW_LIVE, true)
         addSwitch(show, "Laden", "Akkustand beim Anstecken", Prefs.SHOW_CHARGING, true)
         addSwitch(show, "Ton-Modus", "Lautlos / Vibrieren / Ton an", Prefs.SHOW_RINGER, true)
+        addSwitch(show, "Lautstärke in der Insel", "Lautstärketasten zeigen einen Balken in der Insel statt des Samsung-Reglers", Prefs.VOLUME_ISLAND, true)
+        addSwitch(show, "Entsperr-Animation", "Kurzes Schloss, das beim Entsperren aufgeht", Prefs.SHOW_UNLOCK, true)
 
         val hide = findViewById<LinearLayout>(R.id.cardHide)
         addSwitch(hide, "Im Querformat", "z. B. bei Videos und Spielen", Prefs.HIDE_LANDSCAPE, true)
@@ -98,6 +100,10 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.testStack).setOnClickListener { testStack() }
         findViewById<Button>(R.id.testNav).setOnClickListener { testNav() }
         findViewById<Button>(R.id.testTrain).setOnClickListener { testTrain() }
+        findViewById<Button>(R.id.testDelivery).setOnClickListener { testDelivery() }
+        findViewById<Button>(R.id.testUnlock).setOnClickListener {
+            if (requireIsland()) IslandHub.postTransient(Content.Unlock)
+        }
         findViewById<Button>(R.id.testQuick).setOnClickListener {
             if (requireIsland()) {
                 IslandHub.openQuick()
@@ -306,12 +312,22 @@ class MainActivity : Activity() {
     private fun testNotice() {
         if (!requireIsland()) return
         val samples = listOf(
-            "Hallo 👋" to "So erscheinen neue Nachrichten in deiner Insel. Nach links oder rechts wischen löscht sie.",
+            "Hallo 👋" to "So erscheinen neue Nachrichten in deiner Insel. Tippe auf „Antworten“ – oder zur Seite wischen löscht sie.",
             "Paket kommt heute" to "Deine Sendung wird zwischen 14 und 16 Uhr zugestellt.",
             "Erinnerung" to "Mama zurückrufen",
             "Neue E-Mail" to "Die Unterlagen für Montag sind im Anhang.",
         )
-        val (title, text) = samples[testNoticeNo++ % samples.size]
+        val no = testNoticeNo++ % samples.size
+        val (title, text) = samples[no]
+        // Erste Test-Nachricht lässt sich direkt aus der Insel beantworten.
+        val reply = if (no != 0) null else ReplyInfo(
+            android.app.PendingIntent.getBroadcast(
+                this, 7, Intent(this, ReplyTestReceiver::class.java),
+                android.app.PendingIntent.FLAG_MUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+            ),
+            arrayOf(android.app.RemoteInput.Builder(ReplyTestReceiver.KEY).setLabel("Antworten").build()),
+            "Antworten",
+        )
         val n = NoticeInfo(
             key = "test:notice:${System.currentTimeMillis()}",
             pkg = packageName,
@@ -322,6 +338,7 @@ class MainActivity : Activity() {
             text = text,
             contentIntent = null,
             autoCancel = false,
+            reply = reply,
         )
         IslandHub.putNotification(n)
         IslandHub.postNotice(n)
@@ -419,6 +436,37 @@ class MainActivity : Activity() {
         )
         handler.postAtTime({ IslandHub.removeLive(key) }, key, android.os.SystemClock.uptimeMillis() + 20_000L)
         Toast.makeText(this, "Test-Bahnfahrt für 20 Sekunden", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Essenslieferung wie bei Lieferando/Uber Eats: bestellt → Zubereitung → unterwegs → da. */
+    private fun testDelivery() {
+        if (!requireIsland()) return
+        val key = "test:delivery-trip"
+        handler.removeCallbacksAndMessages(key)
+        val steps = listOf(
+            Triple("Bestellung bestätigt", "Pizzeria Da Mario", "Ankunft 19:40–19:55"),
+            Triple("Dein Essen wird zubereitet", "Pizzeria Da Mario", "25–35 Min."),
+            Triple("Dein Essen ist unterwegs", "Fahrer Max · E-Bike", "8 Min."),
+            Triple("Dein Essen ist da", "Fahrer Max wartet vor der Tür", ""),
+        )
+        fun post(i: Int) {
+            val (title, text, sub) = steps[i]
+            val trip = TripParser.parse("com.ubercab.eats", title, text, listOf(sub)) ?: return
+            IslandHub.putLive(
+                LiveInfo(
+                    key = key, pkg = packageName, kind = LiveKind.TRIP, appLabel = "Lieferung",
+                    appIcon = getDrawable(R.mipmap.ic_launcher), smallIcon = getDrawable(R.drawable.ic_bag), bigIcon = null,
+                    title = title, text = text, shortText = null, color = NotifListener.BLUE, chrono = false,
+                    chronoBase = 0, countDown = false, progress = 0, progressMax = 0, indeterminate = false,
+                    actions = emptyList(), contentIntent = null, priority = 72, trip = trip,
+                )
+            )
+            val next = android.os.SystemClock.uptimeMillis() + 5000L
+            if (i < steps.lastIndex) handler.postAtTime({ post(i + 1) }, key, next)
+            else handler.postAtTime({ IslandHub.removeLive(key) }, key, next)
+        }
+        post(0)
+        Toast.makeText(this, "Test-Lieferung läuft ca. 20 Sekunden", Toast.LENGTH_SHORT).show()
     }
 
     private fun testStack() {

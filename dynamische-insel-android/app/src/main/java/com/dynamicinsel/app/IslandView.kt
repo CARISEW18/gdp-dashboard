@@ -70,6 +70,17 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         fun launch(intent: Intent)
         /** Benachrichtigungen löschen (auch aus der Benachrichtigungsleiste). */
         fun dismissNotifications(keys: List<String>)
+        /** Antwort-Feld für eine Benachrichtigung öffnen. */
+        fun reply(n: NoticeInfo) {}
+        /** Taschenlampe an/aus. */
+        fun toggleTorch() {}
+        fun torchOn(): Boolean = false
+        /** Timer der Uhr-App starten (ohne die App zu öffnen). */
+        fun startTimer(minutes: Int) {}
+        /** Wecker der Uhr-App öffnen. */
+        fun openAlarms() {}
+        /** Nächster gestellter Wecker (Zeitpunkt in ms) oder 0. */
+        fun nextAlarm(): Long = 0L
     }
 
     enum class Shape { HIDDEN, IDLE, COMPACT, EXPANDED }
@@ -103,7 +114,11 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val sBubL = Spring(0f, stiffness = 260f, dampingRatio = 0.82f, epsilon = 0.002f)
     /** Seitlicher Versatz der Benachrichtigung, die gerade weggewischt wird. */
     private val sSwipe = Spring(0f, stiffness = 420f, dampingRatio = 0.9f, epsilon = 0.4f)
-    private val springs = arrayOf(sW, sH, sR, sA, sPress, sBub, sBubL, sSwipe)
+    /** Angezeigter Lautstärke-Anteil (gleitet weich zum neuen Wert). */
+    private val sVol = Spring(0f, stiffness = 420f, dampingRatio = 1f, epsilon = 0.002f)
+    /** Musik in der kompakten Insel zur Seite wischen → nächster/vorheriger Titel. */
+    private val sMediaSwipe = Spring(0f, stiffness = 380f, dampingRatio = 0.72f, epsilon = 0.4f)
+    private val springs = arrayOf(sW, sH, sR, sA, sPress, sBub, sBubL, sSwipe, sVol, sMediaSwipe)
 
     // ---------------------------------------------------------------- Zustand
     var shape = Shape.HIDDEN
@@ -128,6 +143,12 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private var swipeW = 1f
     private var swipeArmed = false
     private var transientContent: Content? = null
+    private var transientStart = 0L
+    private var mediaSwiping = false
+    private var mediaSwipeArmed = false
+    /** Letzter Titelwechsel per Wischen (+1 = nächster, −1 = vorheriger), für Tests. */
+    internal var lastSkip = 0
+        private set
     private var userExpanded = false
     private var suppressed = false
     private var screenOn = true
@@ -201,6 +222,8 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val buttonPaint = tp(14f, semibold, Color.WHITE)
     private val rowValuePaint = tp(19f, regular, Color.WHITE, tnum = true)
     private val navDistPaint = tp(27f, semibold, Color.WHITE, tnum = true)
+    private val tripBigPaint = tp(24f, semibold, Color.WHITE, tnum = true)
+    private val stagePaint = tp(11.5f, regular, GREY)
 
     private fun glyph(id: Int): Drawable = context.getDrawable(id)!!.mutate()
     private val icPlay = glyph(R.drawable.ic_play)
@@ -217,6 +240,14 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val icNote = glyph(R.drawable.ic_note)
     private val icTurn = glyph(R.drawable.ic_turn)
     private val icTrain = glyph(R.drawable.ic_train)
+    private val icFlash = glyph(R.drawable.ic_flashlight)
+    private val icAlarm = glyph(R.drawable.ic_alarm)
+    private val icVolume = glyph(R.drawable.ic_volume)
+    private val icVolumeOff = glyph(R.drawable.ic_volume_off)
+    private val icReply = glyph(R.drawable.ic_reply)
+    private val icCheck = glyph(R.drawable.ic_check)
+    private val glyphCache = HashMap<Int, Drawable>()
+    private fun glyphOf(id: Int) = glyphCache.getOrPut(id) { glyph(id) }
 
     // Trefferflächen (werden beim Zeichnen gesetzt)
     private val hitPrev = RectF()
@@ -234,6 +265,11 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val notifHits = ArrayList<Pair<RectF, NoticeInfo>>()
     private val actionHits = ArrayList<Pair<RectF, ActionInfo>>()
     private val sectionHits = ArrayList<Pair<RectF, Content>>()
+    private val replyHits = ArrayList<Pair<RectF, NoticeInfo>>()
+    private val readHits = ArrayList<Pair<RectF, NoticeInfo>>()
+    private val hitTorch = RectF()
+    private val hitAlarm = RectF()
+    private val timerHits = ArrayList<Pair<RectF, Int>>()
 
     // Text-Layout-Cache für ausgeklappte Hinweise (pro Benachrichtigung)
     private var bodyLayoutKey: Any? = null
@@ -349,11 +385,30 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     override fun onTransient(content: Content) {
         if (content is Content.Charging && !prefs.showCharging) return
         if (content is Content.Ringer && !prefs.showRinger) return
+        if (content is Content.Unlock && !prefs.showUnlock) return
+        val same = transientContent?.sameSlot(content) == true
+        if (!same) transientStart = SystemClock.uptimeMillis()
+        if (content is Content.Volume) {
+            val f = if (content.max > 0) content.level.toFloat() / content.max else 0f
+            if (!same) sVol.snap(f) else sVol.target = f
+            startFrames()
+        }
         transientContent = content
         handler.removeCallbacks(transientTimeout)
-        handler.postDelayed(transientTimeout, TRANSIENT_MS)
+        handler.postDelayed(transientTimeout, when (content) {
+            is Content.Volume -> VOLUME_MS
+            is Content.Unlock -> UNLOCK_MS
+            is Content.Toast -> TOAST_MS
+            else -> TRANSIENT_MS
+        })
         refresh()
     }
+
+    /** Lautstärke-Anzeige möglich? (Insel sichtbar, nicht ausgeblendet) */
+    fun canShowTransient() = screenOn && !suppressed
+
+    /** Taschenlampe an/aus (Schnellzugriff aktualisieren). */
+    fun onTorchChanged() = invalidate()
 
     // ================================================================ Zustandsmaschine
 
@@ -530,7 +585,8 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     private fun hasLastRecording() = prefs.lastRecordingUri != null
 
-    private fun quickHeight(): Float = dp(14) + dp(TILE_DP) + (if (hasLastRecording()) dp(8) + dp(46) else 0f) + dp(14)
+    private fun quickHeight(): Float = dp(14) + dp(TILE_DP) + dp(8) + dp(SMALL_TILE_DP) + dp(8) + dp(CHIP_DP) +
+        (if (hasLastRecording()) dp(8) + dp(46) else 0f) + dp(14)
 
     /** Freier Platz in der Mitte (über der Kamera) in der kompakten Ansicht. */
     private fun compactGap() = min(idleW, max(idleH * 2.2f, dp(56)))
@@ -548,6 +604,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     l.chrono -> compactPaint.measureText(chronoText(l)) + dp(20)
                     l.kind == LiveKind.PROGRESS -> icon
                     l.nav != null -> l.nav.compact?.let { min(dp(96), compactPaint.measureText(it) + dp(20)) } ?: icon
+                    l.trip != null -> min(dp(96), compactPaint.measureText(tripCompact(l.trip)) + dp(20))
                     else -> min(dp(96), compactPaint.measureText(l.shortText ?: l.title) + dp(20))
                 }
                 max(icon, right)
@@ -555,6 +612,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             is Content.Notices -> max(icon, compactPaint.measureText(c.list.size.toString()) + dp(30))
             is Content.Charging -> max(dp(25) + dp(22), compactPaint.measureText("100 %") + dp(22))
             is Content.Ringer -> max(icon, compactPaint.measureText(ringerLabel(c.mode)) + dp(22))
+            is Content.Volume -> dp(VOLUME_SLOT_DP)
+            is Content.Unlock -> icon
+            is Content.Toast -> min(dp(130), max(icon, compactPaint.measureText(c.text) + dp(22)))
             else -> 0f
         }
     }
@@ -571,11 +631,15 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         val n = shown(raw)
         val layout = noticeBody(n)
         val textBlock = dp(38) + (layout?.height ?: 0)
-        return dp(16) + max(dp(44), textBlock) + dp(16)
+        return dp(16) + max(dp(44), textBlock) + dp(16) + if (hasReplyRow(raw)) dp(REPLY_ROW_DP) else 0f
     }
+
+    /** „Antworten“/„Gelesen“ unter der Nachricht – nicht auf dem Sperrbildschirm. */
+    private fun hasReplyRow(n: NoticeInfo) = !locked && (n.reply != null || n.markRead != null)
 
     private fun liveHeight(l: LiveInfo): Float {
         if (l.nav != null) return navHeight(l)
+        if (l.trip != null) return tripHeight(l)
         var h = dp(16) + dp(52) + dp(16)
         if (l.kind == LiveKind.RECORDING) h += dp(WAVE_DP)
         if (l.hasProgress && l.kind != LiveKind.CALL_INCOMING) h += dp(16)
@@ -712,6 +776,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         }
         is Content.Stack -> c.items
             .map { tickFor(it, expanded) }.filter { it > 0 }.minOrNull() ?: -1
+        is Content.Unlock -> if (SystemClock.uptimeMillis() - transientStart < UNLOCK_ANIM_MS) 16 else -1
         else -> -1
     }
 
@@ -755,6 +820,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     /** Wischbare Benachrichtigungen (Fläche → Schlüssel) und „Alle löschen“, für Tests. */
     internal val notificationRects get() = swipeHits.map { RectF(it.first) to it.second }
     internal val clearAllRect get() = RectF(hitClearAll)
+    internal val replyRects get() = replyHits.map { RectF(it.first) }
+    internal val torchRect get() = RectF(hitTorch)
+    internal val timerRects get() = timerHits.map { RectF(it.first) to it.second }
 
     override fun onDraw(canvas: Canvas) {
         canvas.save()
@@ -847,6 +915,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             hitProgress.setEmpty(); hitHeader.setEmpty(); hitRowPlay.setEmpty()
             hitNote.setEmpty(); hitRec.setEmpty(); hitLastRec.setEmpty()
             hitClearAll.setEmpty(); hitMore.setEmpty(); swipeHits.clear(); notifHits.clear()
+            replyHits.clear(); readHits.clear(); hitTorch.setEmpty(); hitAlarm.setEmpty(); timerHits.clear()
         }
         if (s == Shape.COMPACT) drawCompact(canvas, c, cr) else drawExpanded(canvas, c, cr, record)
         canvas.restoreToCount(save)
@@ -902,6 +971,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 LiveKind.PROGRESS -> drawRing(cv, cx, cy, icon * 0.36f, bc.l)
                 LiveKind.RECORDING -> drawRecDot(cv, cx, cy, icon * 0.34f, bc.l)
                 LiveKind.NAVIGATION -> drawNavSymbol(cv, bc.l, cx, cy, icon * 0.8f)
+                LiveKind.TRIP -> drawIconDrawable(cv, bc.l.appIcon, cx - icon * 0.42f, cy - icon * 0.42f, icon * 0.84f, round = true)
                 else -> drawSmallIcon(cv, bc.l, cx, cy, icon * 0.78f)
             }
             is Content.Notices -> {
@@ -957,8 +1027,23 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             is Content.Stack -> drawCompact(cv, c.main, r)
             is Content.Media -> {
                 val m = c.m
-                drawArt(cv, m, lcx - icon / 2f, cy - icon / 2f, icon, dp(6))
-                drawEqualizer(cv, rcx, cy, icon * 0.78f, icon * 0.72f, m.accent, m.playing)
+                val off = sMediaSwipe.value
+                if (abs(off) < 0.5f) {
+                    drawArt(cv, m, lcx - icon / 2f, cy - icon / 2f, icon, dp(6))
+                    drawEqualizer(cv, rcx, cy, icon * 0.78f, icon * 0.72f, m.accent, m.playing)
+                } else {
+                    // Beim Wischen rutscht die Musik mit und Pfeil „weiter“/„zurück“ blendet ein.
+                    val k = (abs(off) / dp(MEDIA_SWIPE_DP)).coerceIn(0f, 1f)
+                    val s1 = cv.saveLayerAlpha(r, (255 * (1f - 0.75f * k)).toInt())
+                    cv.translate(off * 0.4f, 0f)
+                    drawArt(cv, m, lcx - icon / 2f, cy - icon / 2f, icon, dp(6))
+                    drawEqualizer(cv, rcx, cy, icon * 0.78f, icon * 0.72f, m.accent, m.playing)
+                    cv.restoreToCount(s1)
+                    val s2 = cv.saveLayerAlpha(r, (255 * k).toInt())
+                    if (off < 0) drawGlyph(cv, icNext, rcx, cy, icon * (0.6f + 0.15f * k), Color.WHITE)
+                    else drawGlyph(cv, icPrev, lcx, cy, icon * (0.6f + 0.15f * k), Color.WHITE)
+                    cv.restoreToCount(s2)
+                }
             }
             is Content.Live -> drawLiveCompact(cv, c.l, r, lcx, rcx, cy, icon)
             is Content.Notices -> {
@@ -1005,9 +1090,69 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 cv.drawText(ringerLabel(c.mode), r.right - dp(16), baseline(compactPaint, cy), compactPaint)
                 compactPaint.textAlign = Paint.Align.LEFT
             }
+            is Content.Volume -> drawVolume(cv, c, r, lcx, cy, icon)
+            is Content.Unlock -> drawLock(cv, lcx, cy, icon * 0.86f)
+            is Content.Toast -> {
+                drawGlyph(cv, glyphOf(c.icon), lcx, cy, icon * 0.72f, c.color)
+                rightText(cv, c.text, r, cy, Color.WHITE, dp(110))
+            }
             else -> {}
         }
     }
+
+    // ---------------------------------------------------------------- Lautstärke & Entsperren
+
+    private fun drawVolume(cv: Canvas, c: Content.Volume, r: RectF, lcx: Float, cy: Float, icon: Float) {
+        val f = sVol.value.coerceIn(0f, 1f)
+        val muted = c.level <= 0
+        val ic = when (c.stream) {
+            AudioManager.STREAM_VOICE_CALL -> icPhone
+            AudioManager.STREAM_RING, AudioManager.STREAM_NOTIFICATION -> icBell
+            AudioManager.STREAM_ALARM -> icAlarm
+            else -> if (muted) icVolumeOff else icVolume
+        }
+        drawGlyph(cv, ic, lcx, cy, icon * 0.78f, if (muted) GREY else Color.WHITE)
+        val left = r.centerX() + compactGap() / 2f + dp(2)
+        val right = r.right - dp(15)
+        val bh = dp(6)
+        fill.color = 0x40FFFFFF
+        cv.drawRoundRect(left, cy - bh / 2, right, cy + bh / 2, bh / 2, bh / 2, fill)
+        fill.color = Color.WHITE
+        if (f > 0f) cv.drawRoundRect(left, cy - bh / 2, max(left + bh, left + (right - left) * f), cy + bh / 2, bh / 2, bh / 2, fill)
+    }
+
+    /** Schloss, dessen Bügel beim Entsperren aufschwingt (wie bei Face ID). */
+    private fun drawLock(cv: Canvas, cx: Float, cy: Float, size: Float) {
+        val t = (SystemClock.uptimeMillis() - transientStart).toFloat()
+        val appear = ease((t / 180f).coerceIn(0f, 1f))
+        val open = ease(((t - 220f) / 330f).coerceIn(0f, 1f))
+        val s = size * (0.8f + 0.2f * appear)
+        val w = s * 0.66f
+        val h = s * 0.48f
+        val bodyTop = cy - h / 2f + s * 0.17f
+        val lx = cx - w * 0.3f
+        val rx = cx + w * 0.3f
+        val legTop = bodyTop - s * 0.14f
+        val ar = (rx - lx) / 2f
+        stroke.color = Color.WHITE
+        stroke.strokeWidth = s * 0.11f
+        lockPath.reset()
+        lockPath.moveTo(lx, bodyTop + s * 0.04f)
+        lockPath.lineTo(lx, legTop)
+        tmp.set(lx, legTop - ar, rx, legTop + ar)
+        lockPath.arcTo(tmp, 180f, 180f, false)
+        lockPath.lineTo(rx, bodyTop + s * 0.04f)
+        cv.save()
+        // Bügel hebt sich und schwingt um das rechte Bein auf.
+        cv.translate(0f, -open * s * 0.1f)
+        cv.rotate(open * 26f, rx, bodyTop)
+        cv.drawPath(lockPath, stroke)
+        cv.restore()
+        fill.color = Color.WHITE
+        cv.drawRoundRect(cx - w / 2f, bodyTop, cx + w / 2f, bodyTop + h, s * 0.1f, s * 0.1f, fill)
+    }
+
+    private val lockPath = Path()
 
     private fun drawLiveCompact(cv: Canvas, l: LiveInfo, r: RectF, lcx: Float, rcx: Float, cy: Float, icon: Float) {
         when (l.kind) {
@@ -1037,6 +1182,11 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             LiveKind.GENERIC -> {
                 drawSmallIcon(cv, l, lcx, cy, icon * 0.78f)
                 rightText(cv, l.shortText ?: l.title, r, cy, l.color, dp(96))
+            }
+            LiveKind.TRIP -> {
+                val s = icon * 0.86f
+                drawIconDrawable(cv, l.appIcon, lcx - s / 2f, cy - s / 2f, s, round = true)
+                rightText(cv, l.trip?.let { tripCompact(it) } ?: l.shortText ?: l.title, r, cy, l.color, dp(96))
             }
             LiveKind.NAVIGATION -> {
                 drawNavSymbol(cv, l, lcx, cy, icon * 0.86f)
@@ -1093,7 +1243,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             }
             is Content.Notice -> {
                 if (record) { swipeHits.add(RectF(r) to c.n.key); notifHits.add(RectF(r) to c.n) }
-                swipeLayer(cv, c.n.key, r) { drawNotice(cv, c.n, r) }
+                swipeLayer(cv, c.n.key, r) { drawNotice(cv, c.n, r, record) }
             }
             is Content.Notices -> drawNotices(cv, c, r, record)
             is Content.Media -> drawMediaExpanded(cv, c.m, r, record)
@@ -1136,8 +1286,34 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         }
         if (record) { hitNote.set(note); hitRec.set(rec) }
 
+        // Taschenlampe | Wecker
+        val st = note.bottom + dp(8)
+        val torchOn = host.torchOn()
+        val torch = RectF(note.left, st, note.right, st + dp(SMALL_TILE_DP))
+        val alarm = RectF(rec.left, st, rec.right, st + dp(SMALL_TILE_DP))
+        drawSmallTile(cv, torch, "Taschenlampe", if (torchOn) "An" else "Aus", icFlash, active = torchOn,
+            iconBg = if (torchOn) YELLOW else 0x33FFFFFF, iconFg = if (torchOn) Color.BLACK else Color.WHITE)
+        drawSmallTile(cv, alarm, "Wecker", alarmText(), icAlarm, active = false, iconBg = ORANGE, iconFg = Color.WHITE)
+        // Timer mit einem Tipp
+        val ct = torch.bottom + dp(8)
+        val cw = (r.width() - 2 * pad - 2 * gap) / 3f
+        for ((i, m) in TIMER_MINUTES.withIndex()) {
+            val chip = RectF(r.left + pad + i * (cw + gap), ct, r.left + pad + i * (cw + gap) + cw, ct + dp(CHIP_DP))
+            fill.color = 0x22FFFFFF
+            cv.drawRoundRect(chip, chip.height() / 2, chip.height() / 2, fill)
+            val label = "$m Min."
+            val gs = dp(16)
+            val tw2 = buttonPaint.measureText(label)
+            val gx = chip.centerX() - (gs + dp(6) + tw2) / 2
+            drawGlyph(cv, icTimer, gx + gs / 2, chip.centerY(), gs, ORANGE)
+            cv.drawText(label, gx + gs + dp(6), baseline(buttonPaint, chip.centerY()), buttonPaint)
+            if (record) timerHits.add(RectF(chip) to m)
+        }
+        if (record) { hitTorch.set(torch); hitAlarm.set(alarm) }
+        val lastTop = ct + dp(CHIP_DP)
+
         if (hasLastRecording()) {
-            val row = RectF(r.left + pad, note.bottom + dp(8), r.right - pad, note.bottom + dp(8) + dp(46))
+            val row = RectF(r.left + pad, lastTop + dp(8), r.right - pad, lastTop + dp(8) + dp(46))
             fill.color = 0x1AFFFFFF
             cv.drawRoundRect(row, dp(16), dp(16), fill)
             val cy = row.centerY()
@@ -1150,6 +1326,37 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 row.right - dp(14), baseline(smallPaint, cy), smallPaint)
             smallPaint.textAlign = Paint.Align.LEFT
             if (record) hitLastRec.set(row)
+        }
+    }
+
+    private fun drawSmallTile(cv: Canvas, t: RectF, title: String, sub: String, g: Drawable, active: Boolean, iconBg: Int, iconFg: Int) {
+        fill.color = if (active) 0xE6FFFFFF.toInt() else 0x22FFFFFF
+        cv.drawRoundRect(t, dp(18), dp(18), fill)
+        val s = dp(32)
+        val cx = t.left + dp(12) + s / 2
+        fill.color = iconBg
+        cv.drawCircle(cx, t.centerY(), s / 2, fill)
+        drawGlyph(cv, g, cx, t.centerY(), s * 0.56f, iconFg)
+        val tx = cx + s / 2 + dp(10)
+        val w = t.right - dp(8) - tx
+        titlePaint.color = if (active) Color.BLACK else Color.WHITE
+        smallPaint.color = if (active) 0xB3000000.toInt() else GREY
+        cv.drawText(ellipsize(title, titlePaint, w), tx, t.centerY() - dp(2), titlePaint)
+        cv.drawText(ellipsize(sub, smallPaint, w), tx, t.centerY() + dp(14), smallPaint)
+        titlePaint.color = Color.WHITE
+        smallPaint.color = GREY
+    }
+
+    /** „Mo. 07:00“, „Morgen 07:00“ bzw. „Keiner gestellt“. */
+    private fun alarmText(): String {
+        val at = host.nextAlarm()
+        if (at <= 0L) return "Keiner gestellt"
+        val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(at))
+        val now = System.currentTimeMillis()
+        return when {
+            sameDay(at, now) -> time
+            sameDay(at, now + 86_400_000L) -> "Morgen $time"
+            else -> java.text.SimpleDateFormat("EE", java.util.Locale.getDefault()).format(java.util.Date(at)) + " " + time
         }
     }
 
@@ -1239,6 +1446,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     l.kind == LiveKind.PROGRESS && l.progressMax > 0 -> "${(100f * l.progress / l.progressMax).toInt()} %"
                     l.kind == LiveKind.CALL_INCOMING -> "Anruf"
                     l.nav != null -> l.nav.compact ?: ""
+                    l.trip != null -> l.trip.compact ?: ""
                     else -> l.shortText ?: ""
                 }
                 if (l.kind == LiveKind.PROGRESS) {
@@ -1248,7 +1456,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 if (value.isNotEmpty()) {
                     rowValuePaint.color = when {
                         l.kind == LiveKind.RECORDING && !l.chrono -> GREY
-                        l.chrono || l.kind == LiveKind.PROGRESS || l.kind == LiveKind.RECORDING -> l.color
+                        l.chrono || l.kind == LiveKind.PROGRESS || l.kind == LiveKind.RECORDING || l.trip != null -> l.color
                         else -> Color.WHITE
                     }
                     rowValuePaint.textAlign = Paint.Align.RIGHT
@@ -1257,8 +1465,10 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     rowValuePaint.textAlign = Paint.Align.LEFT
                     right -= rowValuePaint.measureText(v) + dp(12)
                 }
-                title = l.nav?.instruction?.ifBlank { null } ?: l.title
-                sub = if (l.nav != null) {
+                title = l.nav?.instruction?.ifBlank { null } ?: l.trip?.status?.ifBlank { null } ?: l.title
+                sub = if (l.trip != null) {
+                    l.trip.detail ?: l.trip.stageLabels.getOrNull(l.trip.stage) ?: l.appLabel
+                } else if (l.nav != null) {
                     listOfNotNull(l.nav.detail, l.nav.summary.ifBlank { null }).firstOrNull() ?: l.appLabel
                 } else if (isCall) l.text.ifBlank { "Anruf" } else l.text.ifBlank { l.appLabel }
             }
@@ -1286,7 +1496,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         cv.drawText(ellipsize(sub, smallPaint, tw), tx, cy + dp(15), smallPaint)
     }
 
-    private fun drawNotice(cv: Canvas, raw: NoticeInfo, r: RectF) {
+    private fun drawNotice(cv: Canvas, raw: NoticeInfo, r: RectF, record: Boolean = false) {
         val n = shown(raw)
         val pad = dp(16)
         val iconS = dp(44)
@@ -1309,6 +1519,29 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             cv.translate(tx, iy + dp(38))
             layout.draw(cv)
             cv.restore()
+        }
+
+        // Antworten / Gelesen direkt in der Insel
+        if (hasReplyRow(raw)) {
+            val bh = dp(34)
+            val top = r.bottom - dp(12) - bh
+            val buttons = listOfNotNull(
+                raw.reply?.let { Triple("Antworten", icReply, true) },
+                raw.markRead?.let { Triple("Gelesen", icCheck, false) },
+            )
+            val gap = dp(8)
+            val bw = (tr - tx - gap * (buttons.size - 1)) / buttons.size
+            for ((i, b) in buttons.withIndex()) {
+                val rect = RectF(tx + i * (bw + gap), top, tx + i * (bw + gap) + bw, top + bh)
+                fill.color = if (b.third) 0xFF0A84FF.toInt() else 0x2EFFFFFF
+                cv.drawRoundRect(rect, bh / 2, bh / 2, fill)
+                val gs = dp(16)
+                val tw = buttonPaint.measureText(b.first)
+                val gx = rect.centerX() - (gs + dp(6) + tw) / 2
+                drawGlyph(cv, b.second, gx + gs / 2, rect.centerY(), gs, Color.WHITE)
+                cv.drawText(b.first, gx + gs + dp(6), baseline(buttonPaint, rect.centerY()), buttonPaint)
+                if (record) (if (b.third) replyHits else readHits).add(RectF(rect) to raw)
+            }
         }
     }
 
@@ -1335,7 +1568,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         val first = c.newest
         val card = RectF(r.left, y, r.right, y + noticeHeight(first))
         if (record) { swipeHits.add(RectF(card) to first.key); notifHits.add(RectF(card) to first) }
-        swipeLayer(cv, first.key, card) { drawNotice(cv, first, card) }
+        swipeLayer(cv, first.key, card) { drawNotice(cv, first, card, record) }
         y = card.bottom
 
         val rows = c.list.drop(1).take(MAX_NOTICE_ROWS)
@@ -1484,6 +1717,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
     private fun drawLiveExpanded(cv: Canvas, l: LiveInfo, r: RectF, record: Boolean) {
         if (l.nav != null) { drawNavExpanded(cv, l, l.nav, r, record); return }
+        if (l.trip != null) { drawTripExpanded(cv, l, l.trip, r, record); return }
         val pad = dp(16)
         val iconS = dp(46)
         val ix = r.left + pad
@@ -1699,7 +1933,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
 
         if (navHasBar(nav)) {
             val inset = if (nav.stops.isEmpty()) 0f else dp(6)
-            drawRouteBar(cv, nav, l.color, r.left + pad + inset, r.right - pad - inset, y + dp(12))
+            drawRouteBar(cv, nav.fraction, nav.stops, nav.segments, nav.tracker, l.color, r.left + pad + inset, r.right - pad - inset, y + dp(12))
             y += dp(24)
         }
         if (l.actions.isNotEmpty()) drawActionButtons(cv, l, r, y, record)
@@ -1719,15 +1953,18 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     }
 
     /** Route als Balken: Abschnitte (Farben der App), Halte als Punkte, Position als Symbol. */
-    private fun drawRouteBar(cv: Canvas, nav: NavInfo, color: Int, left: Float, right: Float, cy: Float) {
+    private fun drawRouteBar(
+        cv: Canvas, fraction: Float, stops: List<NavInfo.Mark>, segments: List<NavInfo.Mark>, tracker: Drawable?,
+        color: Int, left: Float, right: Float, cy: Float,
+    ) {
         val w = right - left
         val bh = dp(6)
-        val f = nav.fraction.coerceIn(0f, 1f).takeIf { nav.fraction >= 0f } ?: 0f
+        val f = fraction.coerceIn(0f, 1f).takeIf { fraction >= 0f } ?: 0f
         val pos = left + w * f
-        if (nav.segments.isNotEmpty()) {
+        if (segments.isNotEmpty()) {
             var x = left
-            for ((i, seg) in nav.segments.withIndex()) {
-                val end = if (i == nav.segments.lastIndex) right else min(right, x + w * seg.at)
+            for ((i, seg) in segments.withIndex()) {
+                val end = if (i == segments.lastIndex) right else min(right, x + w * seg.at)
                 val c = if (seg.color != 0) brightenColor(seg.color) else color
                 fill.color = c
                 fill.alpha = 0x55
@@ -1745,7 +1982,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             cv.drawRoundRect(left, cy - bh / 2, max(left + bh, pos), cy + bh / 2, bh / 2, bh / 2, fill)
         }
         // Halte
-        for (s in nav.stops) {
+        for (s in stops) {
             val sx = left + w * s.at.coerceIn(0f, 1f)
             val passed = sx <= pos
             fill.color = if (passed) (if (s.color != 0) brightenColor(s.color) else color) else 0xFF3A3A3C.toInt()
@@ -1756,7 +1993,6 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         }
         // Eigene Position
         val tr = dp(10)
-        val tracker = nav.tracker
         if (tracker != null) {
             fill.color = 0xFF1C1C1E.toInt()
             cv.drawCircle(pos, cy, tr, fill)
@@ -1767,6 +2003,96 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             fill.color = color
             cv.drawCircle(pos, cy, dp(4), fill)
         }
+    }
+
+    // ---------------------------------------------------------------- Lieferung & Fahrt
+
+    private fun tripCompact(t: TripInfo) = t.compact ?: t.stageLabels.getOrNull(t.stage) ?: ""
+
+    private fun tripHasBar(t: TripInfo) = t.fraction >= 0f || t.stops.isNotEmpty() || t.segments.isNotEmpty()
+
+    private fun tripHeight(l: LiveInfo): Float {
+        val t = l.trip ?: return 0f
+        var h = dp(16) + dp(58) + dp(16)
+        if (tripHasBar(t)) h += dp(24) else if (t.stage >= 0) h += dp(44)
+        if (l.actions.isNotEmpty()) h += dp(48)
+        return h
+    }
+
+    private fun drawTripExpanded(cv: Canvas, l: LiveInfo, t: TripInfo, r: RectF, record: Boolean) {
+        val pad = dp(16)
+        val tile = dp(58)
+        val x0 = r.left + pad
+        val top = r.top + pad
+        if (l.appIcon != null) drawIconDrawable(cv, l.appIcon, x0, top, tile, round = false)
+        else {
+            fill.color = l.color
+            cv.drawRoundRect(x0, top, x0 + tile, top + tile, tile * 0.26f, tile * 0.26f, fill)
+            drawGlyph(cv, glyphOf(if (t.ride) R.drawable.ic_car else R.drawable.ic_bag), x0 + tile / 2, top + tile / 2, tile * 0.55f, Color.WHITE)
+        }
+        val tx = x0 + tile + dp(14)
+        var right = r.right - pad
+        // Rechts: Restzeit groß, darunter die Ankunft
+        val big = t.compact
+        if (big != null) {
+            tripBigPaint.color = l.color
+            tripBigPaint.textAlign = Paint.Align.RIGHT
+            cv.drawText(big, right, top + dp(25), tripBigPaint)
+            tripBigPaint.textAlign = Paint.Align.LEFT
+            var bw = tripBigPaint.measureText(big)
+            if (t.minutes != null && t.eta != null) {
+                val at = "an ${t.eta}"
+                smallPaint.textAlign = Paint.Align.RIGHT
+                cv.drawText(at, right, top + dp(44), smallPaint)
+                smallPaint.textAlign = Paint.Align.LEFT
+                bw = max(bw, smallPaint.measureText(at))
+            }
+            right -= bw + dp(12)
+        }
+        cv.drawText(ellipsize(l.appLabel, smallPaint, right - tx), tx, top + dp(14), smallPaint)
+        cv.drawText(ellipsize(t.status, titlePaint, right - tx), tx, top + dp(34), titlePaint)
+        t.detail?.let { cv.drawText(ellipsize(it.replace('\n', ' '), bodyPaint, right - tx), tx, top + dp(53), bodyPaint) }
+
+        var y = top + tile
+        if (tripHasBar(t)) {
+            val inset = if (t.stops.isEmpty()) 0f else dp(6)
+            drawRouteBar(cv, t.fraction, t.stops, t.segments, t.tracker, l.color, r.left + pad + inset, r.right - pad - inset, y + dp(12))
+            y += dp(24)
+        } else if (t.stage >= 0) {
+            drawStages(cv, t, l.color, r.left + pad, r.right - pad, y + dp(14))
+            y += dp(44)
+        }
+        if (l.actions.isNotEmpty()) drawActionButtons(cv, l, r, y, record)
+    }
+
+    /** Vier Schritte (bestellt → zubereitet → unterwegs → da) als Punkte auf einer Linie. */
+    private fun drawStages(cv: Canvas, t: TripInfo, color: Int, left: Float, right: Float, cy: Float) {
+        val labels = t.stageLabels
+        val n = labels.size
+        val x0 = left + dp(8)
+        val x1 = right - dp(8)
+        val step = (x1 - x0) / (n - 1)
+        val lh = dp(4)
+        for (i in 0 until n - 1) {
+            fill.color = if (i < t.stage) color else 0x40FFFFFF
+            cv.drawRoundRect(x0 + step * i, cy - lh / 2, x0 + step * (i + 1), cy + lh / 2, lh / 2, lh / 2, fill)
+        }
+        for (i in 0 until n) {
+            val x = x0 + step * i
+            when {
+                i == t.stage -> {
+                    fill.color = color; cv.drawCircle(x, cy, dp(8), fill)
+                    fill.color = Color.WHITE; cv.drawCircle(x, cy, dp(3), fill)
+                }
+                i < t.stage -> { fill.color = color; cv.drawCircle(x, cy, dp(5), fill) }
+                else -> { fill.color = 0xFF3A3A3C.toInt(); cv.drawCircle(x, cy, dp(5), fill) }
+            }
+            stagePaint.color = if (i == t.stage) Color.WHITE else GREY
+            stagePaint.textAlign = when (i) { 0 -> Paint.Align.LEFT; n - 1 -> Paint.Align.RIGHT; else -> Paint.Align.CENTER }
+            val lx = when (i) { 0 -> x - dp(8); n - 1 -> x + dp(8); else -> x }
+            cv.drawText(labels[i], lx, cy + dp(25), stagePaint)
+        }
+        stagePaint.textAlign = Paint.Align.LEFT
     }
 
     private fun brightenColor(c: Int): Int = NotifListener.brighten(c or 0xFF000000.toInt())
@@ -1995,7 +2321,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         sH.snap(h)
         sR.snap(min(lerp(idleH / 2f, min(dp(34), dragH1 / 2f), q), h / 2f))
         // Kleiner Klick, sobald Loslassen die Insel öffnen bzw. schließen würde.
-        val armed = if (drag == Drag.OPEN) q > OPEN_AT else closeArmed(h)
+        val armed = if (drag == Drag.OPEN) openArmed(q) else closeArmed(h)
         if (armed != dragTicked) {
             dragTicked = armed
             if (armed) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -2013,7 +2339,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         val vh = vy.coerceIn(-dp(4000), dp(4000))
         if (mode == Drag.OPEN) {
             // Schneller Wisch reicht – aber nicht ein winziges Zucken.
-            val open = !cancelled && ((q > OPEN_AT && vy > -dp(250)) || (vy > dp(300) && dragDist > dp(6)))
+            val open = !cancelled && ((openArmed(q) && vy > -dp(250)) || (vy > dp(300) && dragDist > dp(6)))
             if (open) {
                 carryAlpha = previewAlpha
                 if (dragTarget is Content.Quick) openQuick(haptic = !dragTicked) else expandUser(haptic = !dragTicked)
@@ -2039,6 +2365,9 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
      * Schließt Loslassen die Insel? Ab 20 % weniger Höhe – bei hohen Stapeln aber schon nach 48 dp,
      * damit man nicht ewig schieben muss.
      */
+    /** Öffnet Loslassen die Insel? Ab 22 % – bei hohen Inhalten (Schnellzugriff) schon nach 24 dp. */
+    private fun openArmed(q: Float): Boolean = q > OPEN_AT || dragDist > min((dragH1 - dragH0) * OPEN_AT, dp(24))
+
     private fun closeArmed(h: Float): Boolean {
         val need = min((dragH1 - dragH0) * (1f - CLOSE_AT), dp(48))
         return dragH1 - h > need
@@ -2101,6 +2430,15 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     consumed -> {}
                     swiping -> updateSwipe(dx)
                     dragging -> updateDrag(dy)
+                    mediaSwiping -> updateMediaSwipe(dx)
+                    // Musik (kompakt) zur Seite wischen → nächster / vorheriger Titel.
+                    compactMedia() != null && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.2f -> {
+                        mediaSwiping = true
+                        mediaSwipeArmed = false
+                        handler.removeCallbacks(longPress)
+                        release()
+                        updateMediaSwipe(dx)
+                    }
                     // Benachrichtigung nach links oder rechts wischen → löschen (folgt dem Finger).
                     swipeCandidate != null && abs(dx) > touchSlop && abs(dx) > abs(dy) -> {
                         beginSwipe(swipeCandidate!!)
@@ -2142,6 +2480,8 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 velocity = null
                 if (swiping) {
                     endSwipe(vx, cancelled = false)
+                } else if (mediaSwiping) {
+                    endMediaSwipe(vx, cancelled = false)
                 } else if (dragging) {
                     endDrag(vy, cancelled = false)
                 } else if (!consumed && !downOutside && abs(e.x - downX) < touchSlop * 2 && abs(e.y - downY) < touchSlop * 2) {
@@ -2154,6 +2494,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 velocity?.recycle()
                 velocity = null
                 if (swiping) endSwipe(0f, cancelled = true)
+                if (mediaSwiping) endMediaSwipe(0f, cancelled = true)
                 if (dragging) endDrag(0f, cancelled = true)
             }
         }
@@ -2168,6 +2509,42 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         val w = max(sW.target, sW.value) / 2f + dp(2)
         val bottom = islandTop + max(sH.target, sH.value) + dp(2)
         return x >= anchorX - w && x <= anchorX + w && y <= bottom
+    }
+
+    // ---------------------------------------------------------------- Musik wischen
+
+    private fun compactMedia(): MediaInfo? =
+        if (shape == Shape.COMPACT) ((content as? Content.Stack)?.main as? Content.Media)?.m else null
+
+    private fun updateMediaSwipe(dx: Float) {
+        val d = if (dx > 0) dx - touchSlop else dx + touchSlop
+        val lim = dp(MEDIA_SWIPE_DP)
+        // Bis zur Schwelle 1:1, danach zäh.
+        val v = if (abs(d) <= lim) d else (lim + rubber(abs(d) - lim) * 0.6f) * (if (d > 0) 1f else -1f)
+        sMediaSwipe.snap(v)
+        val armed = abs(d) > lim * 0.75f
+        if (armed != mediaSwipeArmed) {
+            mediaSwipeArmed = armed
+            if (armed) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+        startFrames()
+        invalidate()
+    }
+
+    private fun endMediaSwipe(vx: Float, cancelled: Boolean) {
+        mediaSwiping = false
+        val d = sMediaSwipe.value
+        val sameDir = (vx > 0) == (d > 0)
+        val go = !cancelled && d != 0f &&
+            (abs(d) > dp(MEDIA_SWIPE_DP) * 0.75f || (abs(vx) > dp(600) && sameDir && abs(d) > dp(10)))
+        if (go) {
+            val ctl = compactMedia()?.controller?.transportControls
+            if (d < 0) { lastSkip = 1; ctl?.skipToNext() } else { lastSkip = -1; ctl?.skipToPrevious() }
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        }
+        sMediaSwipe.target = 0f
+        sMediaSwipe.velocity = if (go) 0f else vx.coerceIn(-dp(2000), dp(2000))
+        startFrames()
     }
 
     // ---------------------------------------------------------------- Wischen zum Löschen
@@ -2300,12 +2677,41 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                 collapse(); host.startRecording(); return
             }
+            hitTorch.contains(x, y) -> {
+                performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                host.toggleTorch()
+                bumpExpandTimeout()
+                invalidate()
+                return
+            }
+            hitAlarm.contains(x, y) -> {
+                performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                collapse(); host.openAlarms(); return
+            }
             hitLastRec.contains(x, y) -> {
                 val u = prefs.lastRecordingUri
                 collapse()
                 if (u != null) host.launch(RecorderService.listenIntent(android.net.Uri.parse(u)))
                 return
             }
+        }
+        timerHits.firstOrNull { it.first.contains(x, y) }?.let { (_, m) ->
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+            collapse()
+            host.startTimer(m)
+            return
+        }
+        replyHits.firstOrNull { it.first.contains(x, y) }?.let { (_, n) ->
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+            collapse()
+            host.reply(n)
+            return
+        }
+        readHits.firstOrNull { it.first.contains(x, y) }?.let { (_, n) ->
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+            send(n.markRead)
+            dismissNotifications(listOf(n.key))
+            return
         }
         for ((rect, action) in actionHits) {
             if (rect.contains(x, y)) {
@@ -2401,6 +2807,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         const val GREEN = 0xFF30D158.toInt()
         const val RED = 0xFFFF453A.toInt()
         const val YELLOW = 0xFFFFD60A.toInt()
+        const val ORANGE = 0xFFFF9F0A.toInt()
 
         private const val NOTICE_MS = 5000L
         private const val MAX_STACK = 3
@@ -2421,6 +2828,16 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
         private const val SAMSUNG_NOTES = "com.samsung.android.app.notes"
         private const val BUBBLE_GAP_DP = 7f
         private const val TRANSIENT_MS = 2800L
+        private const val VOLUME_MS = 1600L
+        private const val UNLOCK_MS = 1300L
+        private const val UNLOCK_ANIM_MS = 700L
+        private const val TOAST_MS = 1800L
+        private const val VOLUME_SLOT_DP = 70f
+        private const val MEDIA_SWIPE_DP = 44f
+        private const val SMALL_TILE_DP = 56f
+        private const val CHIP_DP = 40f
+        private const val REPLY_ROW_DP = 46f
+        private val TIMER_MINUTES = intArrayOf(5, 10, 15)
         private const val EXPANDED_MS = 8000L
         private const val FADE_OUT_MS = 110f
         private const val FADE_IN_DELAY = 90L

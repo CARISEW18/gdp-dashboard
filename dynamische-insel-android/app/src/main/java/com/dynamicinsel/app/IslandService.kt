@@ -11,7 +11,12 @@ import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.app.AlarmManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
+import android.provider.AlarmClock
+import android.view.KeyEvent
 import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Handler
@@ -72,7 +77,11 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
                 }
                 Intent.ACTION_SCREEN_OFF -> { v.setLocked(true); v.onScreenOff() }
                 Intent.ACTION_SCREEN_ON -> { v.setLocked(isLocked()); v.onScreenOn() }
-                Intent.ACTION_USER_PRESENT -> { v.setLocked(false); v.onScreenOn() }
+                Intent.ACTION_USER_PRESENT -> {
+                    v.setLocked(false); v.onScreenOn()
+                    // Kurzes Schloss, das aufgeht (wie Face ID beim iPhone).
+                    IslandHub.postTransient(Content.Unlock)
+                }
             }
         }
     }
@@ -151,6 +160,7 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
         }
         registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
         prefs.sp.registerOnSharedPreferenceChangeListener(this)
+        runCatching { getSystemService(CameraManager::class.java)?.registerTorchCallback(torchCallback, handler) }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -171,12 +181,126 @@ class IslandService : AccessibilityService(), IslandView.Host, SharedPreferences
         runCatching { unregisterReceiver(receiver) }
         runCatching { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) }
         runCatching { prefs.sp.unregisterOnSharedPreferenceChangeListener(this) }
+        runCatching { getSystemService(CameraManager::class.java)?.unregisterTorchCallback(torchCallback) }
         runCatching { wm?.removeView(v) }
         touch?.let { t -> runCatching { wm?.removeView(t) } }
         touch = null
     }
 
     override fun onInterrupt() {}
+
+    // ================================================================ Lautstärketasten
+
+    private var volumeKeyHandled = false
+    private var lastVolumeStream = AudioManager.STREAM_MUSIC
+
+    /**
+     * Lautstärketasten: Lautstärke selbst ändern (ohne Samsung-Regler) und den Balken in der Insel
+     * zeigen. Bei klingelndem Telefon (Tasten schalten dann den Klingelton stumm), ausgeschaltetem
+     * Bildschirm oder ausgeblendeter Insel übernimmt wie gewohnt das System.
+     */
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+        if (event.action == KeyEvent.ACTION_UP) {
+            val h = volumeKeyHandled
+            volumeKeyHandled = false
+            return h
+        }
+        if (event.action != KeyEvent.ACTION_DOWN) return false
+        val v = island
+        val am = getSystemService(AudioManager::class.java)
+        if (v == null || am == null || !prefs.volumeIsland || !v.canShowTransient()) return false
+        if (am.mode == AudioManager.MODE_RINGTONE) return false
+        val streams = intArrayOf(
+            AudioManager.STREAM_MUSIC, AudioManager.STREAM_RING, AudioManager.STREAM_NOTIFICATION,
+            AudioManager.STREAM_VOICE_CALL, AudioManager.STREAM_ALARM,
+        )
+        val before = streams.map { am.getStreamVolume(it) }
+        val dir = if (code == KeyEvent.KEYCODE_VOLUME_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        try {
+            am.adjustSuggestedStreamVolume(dir, AudioManager.USE_DEFAULT_STREAM_TYPE, 0)
+        } catch (e: Exception) {
+            // z. B. „Nicht stören“ verbietet das Ändern → System macht es wie gewohnt.
+            Log.w(TAG, "Lautstärke", e)
+            return false
+        }
+        val changed = streams.indices.firstOrNull { am.getStreamVolume(streams[it]) != before[it] }
+        val stream = when {
+            changed != null -> streams[changed]
+            am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION -> AudioManager.STREAM_VOICE_CALL
+            am.isMusicActive -> AudioManager.STREAM_MUSIC
+            else -> lastVolumeStream
+        }
+        lastVolumeStream = stream
+        IslandHub.postTransient(Content.Volume(stream, am.getStreamVolume(stream), am.getStreamMaxVolume(stream)))
+        volumeKeyHandled = true
+        return true
+    }
+
+    // ================================================================ Taschenlampe, Timer, Wecker
+
+    private var torchIsOn = false
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (cameraId != torchCamera()) return
+            torchIsOn = enabled
+            island?.onTorchChanged()
+        }
+    }
+
+    private var torchId: String? = null
+    private fun torchCamera(): String? {
+        torchId?.let { return it }
+        val cm = getSystemService(CameraManager::class.java) ?: return null
+        val ids = try { cm.cameraIdList.toList() } catch (_: Exception) { return null }
+        torchId = ids.firstOrNull { id ->
+            runCatching {
+                val c = cm.getCameraCharacteristics(id)
+                c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            }.getOrDefault(false)
+        } ?: ids.firstOrNull { id ->
+            runCatching { cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }.getOrDefault(false)
+        }
+        return torchId
+    }
+
+    override fun torchOn() = torchIsOn
+
+    override fun toggleTorch() {
+        val id = torchCamera() ?: return
+        try {
+            getSystemService(CameraManager::class.java)?.setTorchMode(id, !torchIsOn)
+        } catch (e: Exception) {
+            // Kamera gerade belegt
+            Log.w(TAG, "Taschenlampe", e)
+            IslandHub.postTransient(Content.Toast("Kamera belegt", R.drawable.ic_flashlight, IslandView.GREY))
+        }
+    }
+
+    override fun startTimer(minutes: Int) {
+        val i = Intent(AlarmClock.ACTION_SET_TIMER)
+            .putExtra(AlarmClock.EXTRA_LENGTH, minutes * 60)
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        if (startSafely(i)) {
+            IslandHub.postTransient(Content.Toast("Timer $minutes Min.", R.drawable.ic_timer, IslandView.ORANGE))
+        }
+    }
+
+    override fun openAlarms() {
+        startSafely(Intent(AlarmClock.ACTION_SHOW_ALARMS))
+    }
+
+    override fun nextAlarm(): Long =
+        getSystemService(AlarmManager::class.java)?.nextAlarmClock?.triggerTime ?: 0L
+
+    // ================================================================ Antworten
+
+    override fun reply(n: NoticeInfo) {
+        val r = n.reply ?: return
+        startSafely(ReplyActivity.intent(this, n, r))
+    }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)

@@ -1,6 +1,7 @@
 package com.dynamicinsel.app
 
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
@@ -45,7 +46,7 @@ class ActionInfo(
     }
 }
 
-enum class LiveKind { CALL_INCOMING, CALL, CHRONO, NAVIGATION, GENERIC, PROGRESS, RECORDING }
+enum class LiveKind { CALL_INCOMING, CALL, CHRONO, NAVIGATION, TRIP, GENERIC, PROGRESS, RECORDING }
 
 /** Eine laufende "Live-Aktivität": Anruf, Timer, Stoppuhr, Navigation, Download … */
 class LiveInfo(
@@ -71,6 +72,8 @@ class LiveInfo(
     val priority: Int,
     /** Nur bei [LiveKind.NAVIGATION]: Abbiegehinweis bzw. Zugfahrt. */
     val nav: NavInfo? = null,
+    /** Nur bei [LiveKind.TRIP]: Lieferung oder Fahrdienst. */
+    val trip: TripInfo? = null,
 ) {
     val hasProgress get() = progressMax > 0 || indeterminate
 }
@@ -119,6 +122,41 @@ data class NavInfo(
         get() = if (transit) remaining ?: eta ?: platform else distance ?: remaining ?: eta
 }
 
+/**
+ * Lieferung (Essen, Paket) oder Fahrt (Uber, Bolt, FREE NOW …) aus einer laufenden Benachrichtigung.
+ */
+data class TripInfo(
+    /** Fahrdienst statt Lieferung. */
+    val ride: Boolean,
+    /** Stand in Worten, z. B. „Dein Essen ist unterwegs“. */
+    val status: String,
+    /** Zusatz, z. B. Fahrer und Kennzeichen. */
+    val detail: String?,
+    /** Restzeit, z. B. „12 Min.“ oder „10–15 Min.“. */
+    val minutes: String?,
+    /** Ankunftszeit, z. B. „14:32“. */
+    val eta: String?,
+    /** Schritt 0…3 (bestellt → zubereitet → unterwegs → angekommen), −1 = unbekannt. */
+    val stage: Int,
+    /** Fortschritt 0…1 aus der App (Android 16 ProgressStyle o. Ä.), < 0 = keiner. */
+    val fraction: Float = -1f,
+    val stops: List<NavInfo.Mark> = emptyList(),
+    val segments: List<NavInfo.Mark> = emptyList(),
+    val tracker: Drawable? = null,
+) {
+    val compact: String? get() = minutes ?: eta
+    val stageLabels: List<String>
+        get() = if (ride) listOf("Gebucht", "Anfahrt", "Abholung", "Fahrt")
+        else listOf("Bestellt", "Zubereitung", "Unterwegs", "Da")
+}
+
+/** Antworten direkt aus der Insel (RemoteInput der Benachrichtigung, wie bei WhatsApp & Co.). */
+class ReplyInfo(
+    val intent: PendingIntent,
+    val inputs: Array<RemoteInput>,
+    val label: String,
+)
+
 /** Eine Benachrichtigung: kurz ausgeklappt (neu) und im Stapel der Insel. */
 class NoticeInfo(
     val key: String,
@@ -140,6 +178,10 @@ class NoticeInfo(
     val publicText: String? = null,
     /** App-Symbol (für den Sperrbildschirm, wenn [icon] ein Kontaktbild ist). */
     val appIcon: Drawable? = null,
+    /** „Antworten“ direkt in der Insel. */
+    val reply: ReplyInfo? = null,
+    /** „Als gelesen markieren“ der App. */
+    val markRead: PendingIntent? = null,
 ) {
     /** Version für den Sperrbildschirm (wird einmal erzeugt und dann wiederverwendet). */
     val masked: NoticeInfo by lazy {
@@ -160,6 +202,12 @@ sealed interface Content {
     class Live(val l: LiveInfo) : Content
     class Charging(val level: Int) : Content
     class Ringer(val mode: Int) : Content
+    /** Lautstärketasten: Balken in der Insel statt des Samsung-Reglers. */
+    class Volume(val stream: Int, val level: Int, val max: Int) : Content
+    /** Kurzes Schloss, das beim Entsperren aufgeht. */
+    data object Unlock : Content
+    /** Kurze Bestätigung, z. B. „Gesendet“ oder „Timer 10 Min.“. */
+    class Toast(val text: String, val icon: Int, val color: Int) : Content
     class Notice(val n: NoticeInfo) : Content
 
     /** Alle Benachrichtigungen aus der Leiste, neueste zuerst (gestapelt in der Insel). */
@@ -182,6 +230,9 @@ sealed interface Content {
         is Live -> o is Live && o.l.key == l.key
         is Charging -> o is Charging
         is Ringer -> o is Ringer
+        is Volume -> o is Volume
+        is Unlock -> o is Unlock
+        is Toast -> o is Toast
         is Notice -> o is Notice && o.n.key == n.key
         is Notices -> o is Notices
         is Quick -> o is Quick
