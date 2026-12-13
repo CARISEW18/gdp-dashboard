@@ -23,8 +23,9 @@ class LivePolicyTest {
         hasTitle: Boolean = true,
         systemApp: Boolean = false,
         mode: Int = LivePolicy.MODE_AUTO,
+        navApp: Boolean = false,
     ) = LivePolicy.Input(ongoing, chrono, promoted, category, progressMax, indeterminate, isCall, incoming,
-        importance, hasTitle, systemApp, mode)
+        importance, hasTitle, systemApp, mode, navApp)
 
     @Test
     fun callsTimersAndDownloads() {
@@ -33,7 +34,7 @@ class LivePolicyTest {
         assertEquals(LiveKind.CHRONO, LivePolicy.kind(input(chrono = true)))
         assertEquals(LiveKind.PROGRESS, LivePolicy.kind(input(progressMax = 100)))
         assertEquals(LiveKind.PROGRESS, LivePolicy.kind(input(indeterminate = true, category = "progress")))
-        assertEquals(LiveKind.GENERIC, LivePolicy.kind(input(category = "navigation", importance = 2)))
+        assertEquals(LiveKind.NAVIGATION, LivePolicy.kind(input(category = "navigation", importance = 2)))
         assertEquals(LiveKind.GENERIC, LivePolicy.kind(input(promoted = true, importance = 2)))
     }
 
@@ -91,8 +92,20 @@ class LivePolicyTest {
     }
 
     @Test
+    fun navigationAndTrainApps() {
+        // Maps/DB Navigator: laufende Meldung = Route, auch mit Fortschrittsbalken oder ohne Kategorie.
+        assertEquals(LiveKind.NAVIGATION, LivePolicy.kind(input(navApp = true, progressMax = 100)))
+        assertEquals(LiveKind.NAVIGATION, LivePolicy.kind(input(navApp = true, importance = 2)))
+        assertEquals(LiveKind.NAVIGATION, LivePolicy.kind(input(category = "navigation", chrono = true)))
+        // … aber nicht deren normale Benachrichtigungen oder Hintergrunddienste.
+        assertNull(LivePolicy.kind(input(navApp = true, ongoing = false)))
+        assertNull(LivePolicy.kind(input(navApp = true, category = "service")))
+        assertTrue(LivePolicy.priority(LiveKind.NAVIGATION, true) > LivePolicy.priority(LiveKind.GENERIC, true))
+    }
+
+    @Test
     fun priorities() {
-        val order = listOf(LiveKind.CALL_INCOMING, LiveKind.RECORDING, LiveKind.CALL, LiveKind.CHRONO, LiveKind.GENERIC, LiveKind.PROGRESS)
+        val order = listOf(LiveKind.CALL_INCOMING, LiveKind.RECORDING, LiveKind.CALL, LiveKind.CHRONO, LiveKind.NAVIGATION, LiveKind.GENERIC, LiveKind.PROGRESS)
             .map { LivePolicy.priority(it, explicit = true) }
         assertEquals(order.sortedDescending(), order)
         assertTrue(LivePolicy.priority(LiveKind.GENERIC, true) > LivePolicy.priority(LiveKind.GENERIC, false))

@@ -45,7 +45,7 @@ class ActionInfo(
     }
 }
 
-enum class LiveKind { CALL_INCOMING, CALL, CHRONO, GENERIC, PROGRESS, RECORDING }
+enum class LiveKind { CALL_INCOMING, CALL, CHRONO, NAVIGATION, GENERIC, PROGRESS, RECORDING }
 
 /** Eine laufende "Live-Aktivität": Anruf, Timer, Stoppuhr, Navigation, Download … */
 class LiveInfo(
@@ -69,8 +69,54 @@ class LiveInfo(
     val actions: List<ActionInfo>,
     val contentIntent: PendingIntent?,
     val priority: Int,
+    /** Nur bei [LiveKind.NAVIGATION]: Abbiegehinweis bzw. Zugfahrt. */
+    val nav: NavInfo? = null,
 ) {
     val hasProgress get() = progressMax > 0 || indeterminate
+}
+
+/**
+ * Route einer laufenden Navigation (Auto/Fuß/Rad) oder Bahnfahrt, aus der Benachrichtigung gelesen.
+ * Alle Texte so, wie die App sie liefert – fehlt etwas, bleibt das Feld leer.
+ */
+data class NavInfo(
+    /** Bahn/Bus statt Abbiegehinweisen. */
+    val transit: Boolean,
+    /** Entfernung bis zum nächsten Manöver, z. B. „300 m“. */
+    val distance: String?,
+    /** Abbiegehinweis („Rechts abbiegen auf Hauptstraße“) bzw. Zug + Ziel („ICE 597 nach München Hbf“). */
+    val instruction: String,
+    /** Bahn: „Nächster Halt: Augsburg Hbf“. */
+    val detail: String?,
+    /** Ankunftszeit, z. B. „14:32“. */
+    val eta: String?,
+    /** Restzeit, z. B. „12 Min.“. */
+    val remaining: String?,
+    /** Reststrecke, z. B. „3,4 km“. */
+    val routeDistance: String?,
+    /** Bahn: „Gleis 7“. */
+    val platform: String?,
+    /** Bahn: Verspätung, z. B. „+5“. */
+    val delay: String?,
+    /** Pfeil des Manövers (Großes Bild der Benachrichtigung). */
+    val arrow: Drawable? = null,
+    /** Fortschritt der Route 0…1, oder < 0 wenn unbekannt. */
+    val fraction: Float = -1f,
+    /** Halte/Wegpunkte auf der Route (Position 0…1 + Farbe, 0 = Standard). */
+    val stops: List<Mark> = emptyList(),
+    /** Abschnitte der Route (Länge 0…1 + Farbe), z. B. Verkehrslage oder Teilstrecken. */
+    val segments: List<Mark> = emptyList(),
+    val tracker: Drawable? = null,
+) {
+    class Mark(val at: Float, val color: Int)
+
+    /** Zeile unter dem Hinweis: „Ankunft 14:32 · 12 Min. · 3,4 km“. */
+    val summary: String
+        get() = listOfNotNull(eta?.let { "Ankunft $it" }, remaining, routeDistance).joinToString(" · ")
+
+    /** Kurzer Wert für die kompakte Insel. */
+    val compact: String?
+        get() = if (transit) remaining ?: eta ?: platform else distance ?: remaining ?: eta
 }
 
 /** Eine Benachrichtigung: kurz ausgeklappt (neu) und im Stapel der Insel. */

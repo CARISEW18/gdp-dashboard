@@ -29,6 +29,8 @@ object LivePolicy {
         val hasTitle: Boolean,
         val systemApp: Boolean,
         val mode: Int,
+        /** Bekannte Navigations- oder Bahn-App (Maps, Waze, DB Navigator …). */
+        val navApp: Boolean = false,
     )
 
     fun kind(i: Input): LiveKind? {
@@ -37,8 +39,10 @@ object LivePolicy {
             i.incoming -> LiveKind.CALL_INCOMING
             i.isCall && i.ongoing -> LiveKind.CALL
             !i.ongoing -> null
+            i.category == "navigation" -> LiveKind.NAVIGATION
+            i.navApp && i.hasTitle && i.category !in QUIET_CATEGORIES -> LiveKind.NAVIGATION
             i.chrono -> LiveKind.CHRONO
-            i.promoted || i.category == "navigation" -> LiveKind.GENERIC
+            i.promoted -> LiveKind.GENERIC
             i.progressMax > 0 || (i.indeterminate && i.category == "progress") -> LiveKind.PROGRESS
             !i.hasTitle -> null
             i.mode == MODE_ALWAYS -> LiveKind.GENERIC
@@ -75,6 +79,7 @@ object LivePolicy {
         LiveKind.RECORDING -> 95
         LiveKind.CALL -> 90
         LiveKind.CHRONO -> 80
+        LiveKind.NAVIGATION -> 75
         LiveKind.GENERIC -> if (explicit) 70 else 65
         LiveKind.PROGRESS -> 50
     }

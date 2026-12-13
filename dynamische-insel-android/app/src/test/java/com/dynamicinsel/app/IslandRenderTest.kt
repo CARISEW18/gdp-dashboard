@@ -249,6 +249,43 @@ class IslandRenderTest {
     private fun download(pct: Int = 64) = live(LiveKind.PROGRESS, "dl", "Urlaubsfotos.zip", "Wird heruntergeladen …",
         NotifListener.BLUE, false, progress = pct, max = 100, prio = 50)
 
+    /** Wie NotifListener.readNav(): Google-Maps-Navigation mit Abbiegepfeil und Routenfortschritt. */
+    private fun mapsNav(dist: String = "300 m", fraction: Float = 0.38f): LiveInfo {
+        val arrow = app.getDrawable(R.drawable.ic_turn)!!.mutate().apply { setTint(Color.WHITE) }
+        val nav = NavParser.parse("com.google.android.apps.maps", dist, "Rechts abbiegen auf Leopoldstraße",
+            listOf("12 Min. · 3,4 km · Ankunft 14:32")).copy(
+            arrow = arrow, fraction = fraction,
+            segments = listOf(NavInfo.Mark(0.55f, 0xFF34C759.toInt()), NavInfo.Mark(0.2f, 0xFFFF9F0A.toInt()), NavInfo.Mark(0.25f, 0xFF34C759.toInt())),
+        )
+        return LiveInfo(
+            key = "maps", pkg = "com.google.android.apps.maps", kind = LiveKind.NAVIGATION, appLabel = "Maps",
+            appIcon = appIcon(0xFF34A853.toInt()), smallIcon = null, bigIcon = arrow, title = dist,
+            text = nav.instruction, shortText = dist, color = NotifListener.BLUE, chrono = false, chronoBase = 0,
+            countDown = false, progress = 0, progressMax = 0, indeterminate = false,
+            actions = listOf(ActionInfo("Beenden", ActionInfo.NEGATIVE, null)), contentIntent = null, priority = 75, nav = nav,
+        )
+    }
+
+    private fun liveShown(): LiveInfo {
+        val c = view.content
+        return ((if (c is Content.Stack) c.items.first() else c) as Content.Live).l
+    }
+
+    /** DB-Navigator-artige Reisebegleitung: Zug, nächster Halt, Gleis, Verspätung, Halte auf der Strecke. */
+    private fun trainNav(): LiveInfo {
+        val nav = NavParser.parse("de.hafas.android.db", "ICE 597 nach München Hbf",
+            "Nächster Halt: Augsburg Hbf 14:32, Gleis 3 (+5)", listOf("noch 38 Min.")).copy(
+            fraction = 0.56f, stops = listOf(0f, 0.22f, 0.48f, 0.7f, 1f).map { NavInfo.Mark(it, 0) },
+        )
+        return LiveInfo(
+            key = "db", pkg = "de.hafas.android.db", kind = LiveKind.NAVIGATION, appLabel = "DB Navigator",
+            appIcon = appIcon(0xFFEC0016.toInt()), smallIcon = null, bigIcon = null, title = nav.instruction,
+            text = nav.detail.orEmpty(), shortText = null, color = NotifListener.brighten(0xFFEC0016.toInt()), chrono = false,
+            chronoBase = 0, countDown = false, progress = 0, progressMax = 0, indeterminate = false,
+            actions = emptyList(), contentIntent = null, priority = 75, nav = nav,
+        )
+    }
+
     /** Wie RecorderService.publish(): laufende Sprachaufnahme als Live-Aktivität. */
     private fun recording(paused: Boolean = false) = LiveInfo(
         key = RecorderService.KEY, pkg = app.packageName, kind = LiveKind.RECORDING, appLabel = "Sprachaufnahme",
@@ -419,6 +456,31 @@ class IslandRenderTest {
         swipeUp(); idle(1500)
         view.onLivesChanged(emptyList()); view.onMediaChanged(null); idle(1500)
         IslandHub.clearLevels()
+    }
+
+    @Test
+    fun navigationShowsTheRoute() {
+        setup()
+        idle(1500)
+        // Auto-Navigation: kompakt Pfeil + Entfernung, aufgeklappt Hinweis, Ankunft und Route.
+        view.onLivesChanged(listOf(mapsNav())); idle(1500); shot("29-navigation")
+        assertEquals(LiveKind.NAVIGATION, liveShown().kind)
+        tapIsland(); idle(1500); shot("30-navigation-ausgeklappt")
+        assertEquals(IslandView.Shape.EXPANDED, view.shape)
+        // Neuer Abstand kommt rein, während sie offen ist → bleibt offen, zeigt den neuen Wert.
+        view.onLivesChanged(listOf(mapsNav("150 m", 0.4f))); idle(600)
+        assertEquals("150 m", liveShown().nav!!.distance)
+        swipeUp(); idle(1500)
+        assertEquals(IslandView.Shape.COMPACT, view.shape)
+
+        // Bahnfahrt neben Musik: Zug vorne, Musik als Blase; aufgeklappt mit Halten und Gleis.
+        view.onMediaChanged(media())
+        view.onLivesChanged(listOf(trainNav())); idle(1500); shot("31-bahn")
+        val stack = view.content as Content.Stack
+        assertTrue((stack.main as Content.Live).l.nav!!.transit)
+        tapIsland(); idle(1500); shot("32-bahn-ausgeklappt")
+        swipeUp(); idle(1500)
+        view.onLivesChanged(emptyList()); view.onMediaChanged(null); idle(1500)
     }
 
     @Test

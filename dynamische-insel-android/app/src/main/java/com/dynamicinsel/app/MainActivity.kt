@@ -96,6 +96,8 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.testTimer).setOnClickListener { testTimer() }
         findViewById<Button>(R.id.testCharge).setOnClickListener { testCharging() }
         findViewById<Button>(R.id.testStack).setOnClickListener { testStack() }
+        findViewById<Button>(R.id.testNav).setOnClickListener { testNav() }
+        findViewById<Button>(R.id.testTrain).setOnClickListener { testTrain() }
         findViewById<Button>(R.id.testQuick).setOnClickListener {
             if (requireIsland()) {
                 IslandHub.openQuick()
@@ -359,6 +361,66 @@ class MainActivity : Activity() {
     }
 
     /** Timer und Download gleichzeitig → zeigt das Stapeln (zweite Aktivität als Blase). */
+    /** Fahrt wie bei Google Maps: Entfernung zählt runter, Route füllt sich, dann nächstes Manöver. */
+    private fun testNav() {
+        if (!requireIsland()) return
+        val key = "test:nav"
+        handler.removeCallbacksAndMessages(key)
+        val steps = listOf(
+            "Rechts abbiegen auf Leopoldstraße" to 800,
+            "Links abbiegen auf Ludwigstraße" to 500,
+        )
+        val arrow = getDrawable(R.drawable.ic_turn)
+        fun post(i: Int, meters: Int) {
+            val instr = steps[i].first
+            val dist = "$meters m"
+            val done = (steps.take(i).sumOf { it.second } + steps[i].second - meters).toFloat() / 1300f
+            val left = ((1f - done) * 12).toInt().coerceAtLeast(1)
+            val nav = NavParser.parse("com.google.android.apps.maps", dist, instr,
+                listOf("$left Min. · ${"%.1f".format((1f - done) * 3.4f).replace('.', ',')} km · Ankunft 14:32"), dist)
+                .copy(arrow = arrow, fraction = done.coerceIn(0f, 1f))
+            IslandHub.putLive(
+                LiveInfo(
+                    key = key, pkg = packageName, kind = LiveKind.NAVIGATION, appLabel = "Navigation",
+                    appIcon = getDrawable(R.mipmap.ic_launcher), smallIcon = null, bigIcon = null,
+                    title = dist, text = instr, shortText = dist, color = NotifListener.BLUE, chrono = false,
+                    chronoBase = 0, countDown = false, progress = 0, progressMax = 0, indeterminate = false,
+                    actions = emptyList(), contentIntent = null, priority = 75, nav = nav,
+                )
+            )
+            val next = android.os.SystemClock.uptimeMillis() + 1000L
+            when {
+                meters > 0 && i < steps.lastIndex -> handler.postAtTime({ post(i, meters - 50) }, key, next)
+                i < steps.lastIndex -> handler.postAtTime({ post(i + 1, steps[i + 1].second) }, key, next)
+                else -> handler.postAtTime({ IslandHub.removeLive(key) }, key, next + 3000L)
+            }
+        }
+        post(0, steps[0].second)
+        Toast.makeText(this, "Test-Navigation läuft ca. 30 Sekunden", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Bahnfahrt wie im DB Navigator: Zug, nächster Halt, Gleis, Verspätung, Halte. */
+    private fun testTrain() {
+        if (!requireIsland()) return
+        val key = "test:train"
+        handler.removeCallbacksAndMessages(key)
+        val nav = NavParser.parse("de.hafas.android.db", "ICE 597 nach München Hbf",
+            "Nächster Halt: Augsburg Hbf 14:32, Gleis 3 (+5)", listOf("noch 38 Min."))
+            .copy(fraction = 0.56f, stops = listOf(0f, 0.22f, 0.48f, 0.7f, 1f).map { NavInfo.Mark(it, 0) })
+        IslandHub.putLive(
+            LiveInfo(
+                key = key, pkg = packageName, kind = LiveKind.NAVIGATION, appLabel = "Bahnfahrt",
+                appIcon = getDrawable(R.mipmap.ic_launcher), smallIcon = null, bigIcon = null,
+                title = nav.instruction, text = nav.detail.orEmpty(), shortText = null,
+                color = NotifListener.brighten(0xFFEC0016.toInt()), chrono = false, chronoBase = 0, countDown = false,
+                progress = 0, progressMax = 0, indeterminate = false, actions = emptyList(), contentIntent = null,
+                priority = 75, nav = nav,
+            )
+        )
+        handler.postAtTime({ IslandHub.removeLive(key) }, key, android.os.SystemClock.uptimeMillis() + 20_000L)
+        Toast.makeText(this, "Test-Bahnfahrt für 20 Sekunden", Toast.LENGTH_SHORT).show()
+    }
+
     private fun testStack() {
         if (!requireIsland()) return
         testTimer(toast = false)

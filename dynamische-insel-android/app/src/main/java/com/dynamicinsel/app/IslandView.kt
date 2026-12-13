@@ -200,6 +200,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val bigPaint = tp(30f, light, Color.WHITE, tnum = true)
     private val buttonPaint = tp(14f, semibold, Color.WHITE)
     private val rowValuePaint = tp(19f, regular, Color.WHITE, tnum = true)
+    private val navDistPaint = tp(27f, semibold, Color.WHITE, tnum = true)
 
     private fun glyph(id: Int): Drawable = context.getDrawable(id)!!.mutate()
     private val icPlay = glyph(R.drawable.ic_play)
@@ -214,6 +215,8 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     private val icMusic = glyph(R.drawable.ic_music)
     private val icMic = glyph(R.drawable.ic_mic)
     private val icNote = glyph(R.drawable.ic_note)
+    private val icTurn = glyph(R.drawable.ic_turn)
+    private val icTrain = glyph(R.drawable.ic_train)
 
     // Trefferflächen (werden beim Zeichnen gesetzt)
     private val hitPrev = RectF()
@@ -544,6 +547,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     l.kind == LiveKind.CALL_INCOMING -> min(dp(96), compactPaint.measureText(l.title) + dp(18))
                     l.chrono -> compactPaint.measureText(chronoText(l)) + dp(20)
                     l.kind == LiveKind.PROGRESS -> icon
+                    l.nav != null -> l.nav.compact?.let { min(dp(96), compactPaint.measureText(it) + dp(20)) } ?: icon
                     else -> min(dp(96), compactPaint.measureText(l.shortText ?: l.title) + dp(20))
                 }
                 max(icon, right)
@@ -571,6 +575,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     }
 
     private fun liveHeight(l: LiveInfo): Float {
+        if (l.nav != null) return navHeight(l)
         var h = dp(16) + dp(52) + dp(16)
         if (l.kind == LiveKind.RECORDING) h += dp(WAVE_DP)
         if (l.hasProgress && l.kind != LiveKind.CALL_INCOMING) h += dp(16)
@@ -896,6 +901,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                 LiveKind.CALL, LiveKind.CALL_INCOMING -> drawGlyph(cv, icPhone, cx, cy, icon * 0.72f, GREEN)
                 LiveKind.PROGRESS -> drawRing(cv, cx, cy, icon * 0.36f, bc.l)
                 LiveKind.RECORDING -> drawRecDot(cv, cx, cy, icon * 0.34f, bc.l)
+                LiveKind.NAVIGATION -> drawNavSymbol(cv, bc.l, cx, cy, icon * 0.8f)
                 else -> drawSmallIcon(cv, bc.l, cx, cy, icon * 0.78f)
             }
             is Content.Notices -> {
@@ -1031,6 +1037,12 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             LiveKind.GENERIC -> {
                 drawSmallIcon(cv, l, lcx, cy, icon * 0.78f)
                 rightText(cv, l.shortText ?: l.title, r, cy, l.color, dp(96))
+            }
+            LiveKind.NAVIGATION -> {
+                drawNavSymbol(cv, l, lcx, cy, icon * 0.86f)
+                val v = l.nav?.compact ?: l.shortText
+                if (v != null) rightText(cv, v, r, cy, Color.WHITE, dp(96))
+                else drawSmallIcon(cv, l, rcx, cy, icon * 0.7f)
             }
         }
     }
@@ -1218,6 +1230,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                         cv.drawCircle(iconCx, cy, iconS / 2f, fill)
                         drawSmallIcon(cv, l, iconCx, cy, iconS * 0.56f)
                     }
+                    l.nav != null -> drawNavTile(cv, l, ix, cy - iconS / 2f, iconS)
                     else -> drawIconDrawable(cv, l.appIcon, ix, cy - iconS / 2f, iconS, round = false)
                 }
                 val value = when {
@@ -1225,6 +1238,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     l.chrono -> chronoText(l)
                     l.kind == LiveKind.PROGRESS && l.progressMax > 0 -> "${(100f * l.progress / l.progressMax).toInt()} %"
                     l.kind == LiveKind.CALL_INCOMING -> "Anruf"
+                    l.nav != null -> l.nav.compact ?: ""
                     else -> l.shortText ?: ""
                 }
                 if (l.kind == LiveKind.PROGRESS) {
@@ -1243,8 +1257,10 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
                     rowValuePaint.textAlign = Paint.Align.LEFT
                     right -= rowValuePaint.measureText(v) + dp(12)
                 }
-                title = l.title
-                sub = if (isCall) l.text.ifBlank { "Anruf" } else l.text.ifBlank { l.appLabel }
+                title = l.nav?.instruction?.ifBlank { null } ?: l.title
+                sub = if (l.nav != null) {
+                    listOfNotNull(l.nav.detail, l.nav.summary.ifBlank { null }).firstOrNull() ?: l.appLabel
+                } else if (isCall) l.text.ifBlank { "Anruf" } else l.text.ifBlank { l.appLabel }
             }
             is Content.Notices -> {
                 val n = shown(c.newest)
@@ -1467,6 +1483,7 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
     }
 
     private fun drawLiveExpanded(cv: Canvas, l: LiveInfo, r: RectF, record: Boolean) {
+        if (l.nav != null) { drawNavExpanded(cv, l, l.nav, r, record); return }
         val pad = dp(16)
         val iconS = dp(46)
         val ix = r.left + pad
@@ -1562,28 +1579,197 @@ class IslandView(context: Context, private val host: Host) : View(context), Isla
             y += dp(16)
         }
 
-        if (l.actions.isNotEmpty() && l.kind != LiveKind.CALL_INCOMING) {
-            val n = l.actions.size
-            val gap = dp(8)
-            val bw = (r.width() - 2 * pad - gap * (n - 1)) / n
-            val top = y + dp(10)
-            val bh = dp(38)
-            for ((i, a) in l.actions.withIndex()) {
-                val left = r.left + pad + i * (bw + gap)
-                tmp.set(left, top, left + bw, top + bh)
-                fill.color = when (a.tone) {
-                    ActionInfo.POSITIVE -> GREEN
-                    ActionInfo.NEGATIVE -> RED
-                    else -> 0xFF2C2C2E.toInt()
-                }
-                cv.drawRoundRect(tmp, bh / 2, bh / 2, fill)
-                buttonPaint.textAlign = Paint.Align.CENTER
-                cv.drawText(ellipsize(a.title, buttonPaint, bw - dp(16)), tmp.centerX(), baseline(buttonPaint, tmp.centerY()), buttonPaint)
-                buttonPaint.textAlign = Paint.Align.LEFT
-                if (record) actionHits.add(RectF(tmp) to a)
+        if (l.actions.isNotEmpty() && l.kind != LiveKind.CALL_INCOMING) drawActionButtons(cv, l, r, y, record)
+    }
+
+    private fun drawActionButtons(cv: Canvas, l: LiveInfo, r: RectF, y: Float, record: Boolean) {
+        val pad = dp(16)
+        val n = l.actions.size
+        val gap = dp(8)
+        val bw = (r.width() - 2 * pad - gap * (n - 1)) / n
+        val top = y + dp(10)
+        val bh = dp(38)
+        for ((i, a) in l.actions.withIndex()) {
+            val left = r.left + pad + i * (bw + gap)
+            tmp.set(left, top, left + bw, top + bh)
+            fill.color = when (a.tone) {
+                ActionInfo.POSITIVE -> GREEN
+                ActionInfo.NEGATIVE -> RED
+                else -> 0xFF2C2C2E.toInt()
             }
+            cv.drawRoundRect(tmp, bh / 2, bh / 2, fill)
+            buttonPaint.textAlign = Paint.Align.CENTER
+            cv.drawText(ellipsize(a.title, buttonPaint, bw - dp(16)), tmp.centerX(), baseline(buttonPaint, tmp.centerY()), buttonPaint)
+            buttonPaint.textAlign = Paint.Align.LEFT
+            if (record) actionHits.add(RectF(tmp) to a)
         }
     }
+
+    // ---------------------------------------------------------------- Navigation
+
+    /** Pfeil bzw. Zug für kompakte Ansicht und Blase. */
+    private fun drawNavSymbol(cv: Canvas, l: LiveInfo, cx: Float, cy: Float, size: Float) {
+        val nav = l.nav
+        when {
+            nav?.transit == true -> drawGlyph(cv, icTrain, cx, cy, size * 0.9f, l.color)
+            nav?.arrow != null -> drawIconDrawable(cv, nav.arrow, cx - size / 2f, cy - size / 2f, size, round = false)
+            else -> drawGlyph(cv, icTurn, cx, cy, size * 0.9f, l.color)
+        }
+    }
+
+    /** Quadratische Kachel mit Pfeil/Zug (ausgeklappt und als Zeile). */
+    private fun drawNavTile(cv: Canvas, l: LiveInfo, x: Float, y: Float, size: Float) {
+        val nav = l.nav
+        fill.color = if (nav?.transit == true) 0xFF2C2C2E.toInt() else l.color
+        cv.drawRoundRect(x, y, x + size, y + size, size * 0.26f, size * 0.26f, fill)
+        val cx = x + size / 2f
+        val cy = y + size / 2f
+        when {
+            nav?.transit == true -> drawGlyph(cv, icTrain, cx, cy, size * 0.6f, l.color)
+            nav?.arrow != null -> drawIconDrawable(cv, nav.arrow, x + size * 0.14f, y + size * 0.14f, size * 0.72f, round = false)
+            else -> drawGlyph(cv, icTurn, cx, cy, size * 0.62f, Color.WHITE)
+        }
+    }
+
+    private fun navHasBar(nav: NavInfo) = nav.fraction >= 0f || nav.stops.isNotEmpty() || nav.segments.isNotEmpty()
+
+    private fun navHeight(l: LiveInfo): Float {
+        val nav = l.nav ?: return 0f
+        var h = dp(16) + dp(58) + dp(16)
+        if (navLine(nav).isNotEmpty()) h += dp(22)
+        if (navHasBar(nav)) h += dp(24)
+        if (l.actions.isNotEmpty()) h += dp(48)
+        return h
+    }
+
+    private fun drawNavExpanded(cv: Canvas, l: LiveInfo, nav: NavInfo, r: RectF, record: Boolean) {
+        val pad = dp(16)
+        val tile = dp(58)
+        val x0 = r.left + pad
+        val top = r.top + pad
+        drawNavTile(cv, l, x0, top, tile)
+
+        val tx = x0 + tile + dp(14)
+        var right = r.right - pad
+
+        // Rechts oben: Gleis (Bahn) bzw. Ankunftszeit (Auto)
+        val badge = if (nav.transit) nav.platform else null
+        if (badge != null) {
+            val ph = dp(26)
+            val pw = titlePaint.measureText(badge) + dp(18)
+            val py = top + dp(4)
+            fill.color = if (nav.transit) 0x33FFFFFF else 0x00000000
+            if (nav.transit) cv.drawRoundRect(right - pw, py, right, py + ph, dp(7), dp(7), fill)
+            titlePaint.textAlign = Paint.Align.RIGHT
+            titlePaint.color = if (nav.transit) Color.WHITE else GREY
+            cv.drawText(badge, if (nav.transit) right - dp(9) else right, baseline(titlePaint, py + ph / 2f), titlePaint)
+            titlePaint.textAlign = Paint.Align.LEFT
+            titlePaint.color = Color.WHITE
+            right -= pw + dp(8)
+        }
+
+        if (!nav.transit && nav.distance != null) {
+            // Auto: große Entfernung, darunter der Hinweis
+            cv.drawText(ellipsize(nav.distance, navDistPaint, right - tx), tx, top + dp(26), navDistPaint)
+            cv.drawText(ellipsize(nav.instruction, titlePaint, r.right - pad - tx), tx, top + dp(49), titlePaint)
+        } else {
+            // Bahn (oder Hinweis ohne Entfernung): Zug/Ziel, darunter nächster Halt
+            cv.drawText(ellipsize(l.appLabel, smallPaint, right - tx), tx, top + dp(14), smallPaint)
+            cv.drawText(ellipsize(nav.instruction, titlePaint, right - tx), tx, top + dp(34), titlePaint)
+            val second = if (nav.transit) nav.detail else nav.summary.ifBlank { null }
+            if (second != null) cv.drawText(ellipsize(second, bodyPaint, r.right - pad - tx), tx, top + dp(53), bodyPaint)
+        }
+
+        var y = top + tile
+        // Zusammenfassung: Ankunft · Restzeit · Strecke (+ Verspätung rot)
+        val parts = navLine(nav)
+        if (parts.isNotEmpty()) {
+            var x = x0
+            val by = baseline(smallPaint, y + dp(13))
+            for ((i, p) in parts.withIndex()) {
+                val t = if (i == 0) p.first else " · ${p.first}"
+                smallPaint.color = p.second
+                val fitted = ellipsize(t, smallPaint, r.right - pad - x)
+                cv.drawText(fitted, x, by, smallPaint)
+                x += smallPaint.measureText(fitted)
+            }
+            smallPaint.color = GREY
+            y += dp(22)
+        }
+
+        if (navHasBar(nav)) {
+            val inset = if (nav.stops.isEmpty()) 0f else dp(6)
+            drawRouteBar(cv, nav, l.color, r.left + pad + inset, r.right - pad - inset, y + dp(12))
+            y += dp(24)
+        }
+        if (l.actions.isNotEmpty()) drawActionButtons(cv, l, r, y, record)
+    }
+
+    /** Zeile unter dem Hinweis: Ankunft · Verspätung · Restzeit (Bahn) bzw. Restzeit · Strecke (Auto). */
+    private fun navLine(nav: NavInfo): List<Pair<String, Int>> = when {
+        nav.transit -> listOfNotNull(
+            nav.eta?.let { "Ankunft $it" to GREY },
+            nav.delay?.let { "$it Min." to RED },
+            nav.remaining?.let { "noch $it" to GREY },
+        )
+        nav.distance != null -> listOfNotNull(
+            nav.eta?.let { "Ankunft $it" to GREY }, nav.remaining?.let { it to GREY }, nav.routeDistance?.let { it to GREY },
+        )
+        else -> emptyList()
+    }
+
+    /** Route als Balken: Abschnitte (Farben der App), Halte als Punkte, Position als Symbol. */
+    private fun drawRouteBar(cv: Canvas, nav: NavInfo, color: Int, left: Float, right: Float, cy: Float) {
+        val w = right - left
+        val bh = dp(6)
+        val f = nav.fraction.coerceIn(0f, 1f).takeIf { nav.fraction >= 0f } ?: 0f
+        val pos = left + w * f
+        if (nav.segments.isNotEmpty()) {
+            var x = left
+            for ((i, seg) in nav.segments.withIndex()) {
+                val end = if (i == nav.segments.lastIndex) right else min(right, x + w * seg.at)
+                val c = if (seg.color != 0) brightenColor(seg.color) else color
+                fill.color = c
+                fill.alpha = 0x55
+                cv.drawRect(x, cy - bh / 2, end, cy + bh / 2, fill)
+                if (pos > x) {
+                    fill.color = c
+                    cv.drawRect(x, cy - bh / 2, min(pos, end), cy + bh / 2, fill)
+                }
+                x = end
+            }
+        } else {
+            fill.color = 0x40FFFFFF
+            cv.drawRoundRect(left, cy - bh / 2, right, cy + bh / 2, bh / 2, bh / 2, fill)
+            fill.color = color
+            cv.drawRoundRect(left, cy - bh / 2, max(left + bh, pos), cy + bh / 2, bh / 2, bh / 2, fill)
+        }
+        // Halte
+        for (s in nav.stops) {
+            val sx = left + w * s.at.coerceIn(0f, 1f)
+            val passed = sx <= pos
+            fill.color = if (passed) (if (s.color != 0) brightenColor(s.color) else color) else 0xFF3A3A3C.toInt()
+            cv.drawCircle(sx, cy, dp(5.5f), fill)
+            stroke.color = if (passed) Color.WHITE else GREY
+            stroke.strokeWidth = dp(1.5f)
+            cv.drawCircle(sx, cy, dp(5.5f), stroke)
+        }
+        // Eigene Position
+        val tr = dp(10)
+        val tracker = nav.tracker
+        if (tracker != null) {
+            fill.color = 0xFF1C1C1E.toInt()
+            cv.drawCircle(pos, cy, tr, fill)
+            drawGlyph(cv, tracker, pos, cy, tr * 1.4f, Color.WHITE)
+        } else {
+            fill.color = Color.WHITE
+            cv.drawCircle(pos, cy, dp(7), fill)
+            fill.color = color
+            cv.drawCircle(pos, cy, dp(4), fill)
+        }
+    }
+
+    private fun brightenColor(c: Int): Int = NotifListener.brighten(c or 0xFF000000.toInt())
 
     // ---------------------------------------------------------------- Zeichen-Helfer
 

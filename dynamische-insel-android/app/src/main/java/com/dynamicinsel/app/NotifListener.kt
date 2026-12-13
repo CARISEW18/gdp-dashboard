@@ -298,6 +298,7 @@ class NotifListener : NotificationListenerService() {
                 progressMax = progMax, indeterminate = indeterminate, isCall = isCall, incoming = incoming,
                 importance = importance, hasTitle = hasTitle, systemApp = systemApp,
                 mode = prefs.appMode(sbn.packageName),
+                navApp = sbn.packageName in NavParser.NAV_PACKAGES || sbn.packageName in NavParser.TRANSIT_PACKAGES,
             )
         ) ?: return null
         val explicitLive = promoted || chrono || n.category == Notification.CATEGORY_NAVIGATION
@@ -312,15 +313,17 @@ class NotifListener : NotificationListenerService() {
             kind == LiveKind.CALL || kind == LiveKind.CALL_INCOMING -> GREEN
             color != 0 -> brighten(color)
             countDown -> ORANGE
-            kind == LiveKind.PROGRESS -> BLUE
+            kind == LiveKind.PROGRESS || kind == LiveKind.NAVIGATION -> BLUE
             else -> ORANGE
         }
+
+        val nav = if (kind == LiveKind.NAVIGATION) readNav(sbn, n, title, text) else null
 
         val isCallKind = kind == LiveKind.CALL || kind == LiveKind.CALL_INCOMING
         val actions = n.actions.orEmpty()
             .filter { it.actionIntent != null && it.remoteInputs.isNullOrEmpty() && !it.title.isNullOrBlank() }
             .take(3)
-            .map { ActionInfo(it.title.toString(), if (isCallKind) toneOf(it.title.toString()) else ActionInfo.NEUTRAL, it.actionIntent) }
+            .map { ActionInfo(it.title.toString(), if (isCallKind || nav != null) toneOf(it.title.toString()) else ActionInfo.NEUTRAL, it.actionIntent) }
 
         val priority = LivePolicy.priority(kind, explicitLive)
 
@@ -345,7 +348,42 @@ class NotifListener : NotificationListenerService() {
             actions = actions,
             contentIntent = n.contentIntent ?: n.fullScreenIntent,
             priority = priority,
+            nav = nav,
         )
+    }
+
+    /** Route aus Texten, Pfeil-Bild und (Android 16) ProgressStyle der Navigations-Meldung. */
+    private fun readNav(sbn: StatusBarNotification, n: Notification, title: String, text: String): NavInfo {
+        val e = n.extras
+        val extra = listOf(
+            e.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+            e.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString(),
+            e.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString(),
+            e.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.takeIf { it.trim() != text },
+        )
+        val short = e.getCharSequence("android.shortCriticalText")?.toString()
+        var nav = NavParser.parse(sbn.packageName, title, text, extra, short)
+        if (!nav.transit) nav = nav.copy(arrow = loadLarge(n))
+
+        // Fortschritt der Route: Android 16 ProgressStyle (Abschnitte, Halte, Symbol) oder klassisch.
+        val max = e.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+        if (max > 0) nav = nav.copy(fraction = (e.getInt(Notification.EXTRA_PROGRESS, 0).toFloat() / max).coerceIn(0f, 1f))
+        if (Build.VERSION.SDK_INT >= 36) {
+            try {
+                val ps = Notification.Builder.recoverBuilder(this, n).style as? Notification.ProgressStyle
+                if (ps != null && !ps.isProgressIndeterminate) {
+                    val total = ps.progressMax.coerceAtLeast(1).toFloat()
+                    nav = nav.copy(
+                        fraction = (ps.progress / total).coerceIn(0f, 1f),
+                        stops = ps.progressPoints.map { NavInfo.Mark(it.position / total, it.color) },
+                        segments = ps.progressSegments.map { NavInfo.Mark(it.length / total, it.color) },
+                        tracker = try { ps.progressTrackerIcon?.loadDrawable(this) } catch (_: Exception) { null },
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return nav
     }
 
     private fun toneOf(title: String): Int {
@@ -486,7 +524,7 @@ class NotifListener : NotificationListenerService() {
         const val WHITE_ACCENT = 0xFFE5E5EA.toInt()
 
         private val POSITIVE_WORDS = listOf("annehm", "antwort", "abnehm", "answer", "accept")
-        private val NEGATIVE_WORDS = listOf("ablehn", "auflegen", "beend", "decline", "reject", "hang up", "end call")
+        private val NEGATIVE_WORDS = listOf("ablehn", "auflegen", "beend", "decline", "reject", "hang up", "end call", "exit", "stopp", "stop")
 
         @Volatile
         var instance: NotifListener? = null

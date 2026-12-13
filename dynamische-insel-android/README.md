@@ -3,6 +3,12 @@
 Eine Android-App, die eine iPhone-ähnliche **Dynamische Insel** um die Frontkamera legt.
 Die Pille wächst, schrumpft und federt, je nachdem, was gerade passiert.
 
+**Neu in 1.6:**
+- **Routen-Anzeige bei Navigation:** Läuft eine Navigation (Google Maps, Waze, HERE, OsmAnd, Organic Maps u. a., oder jede App mit Navigations-Meldung), zeigt die Insel kompakt den **Abbiegepfeil links und die Entfernung rechts** („300 m“). Aufgeklappt: großer Pfeil, Entfernung, Hinweis („Rechts abbiegen auf …“), darunter **Ankunft · Restzeit · Reststrecke** und ein **Routenbalken** mit deiner Position. Unter Android 16 übernimmt der Balken die Abschnitte (z. B. Verkehrslage) und Wegpunkte der App. Knöpfe wie „Beenden“ sind rot.
+- **Bahnfahrten (DB Navigator & Co.):** Bei einer laufenden Reisebegleitung zeigt die Insel kompakt einen **Zug und die Restzeit**. Aufgeklappt stehen Zug und Ziel, **nächster Halt**, **Gleis**, **Ankunft**, **Verspätung in Rot** und die Halte als Punkte auf der Strecke. Erkannt werden DB Navigator, VBB, MVG, HVV, RMV, VRR, SBB, ÖBB, Öffi, Trainline sowie Meldungen mit Zug-Begriffen (ICE, RE, S-Bahn, Gleis …).
+- Navigation hat Vorrang vor Timern ohne Uhr, Musik und Downloads. Läuft Musik nebenher, sitzt sie als Blase daneben.
+- **Zum Ausprobieren:** In der App gibt es die neuen Knöpfe **„Navigation“** (Fahrt mit herunterzählender Entfernung) und **„Bahnfahrt“**.
+
 **Neu in 1.5:**
 - **Alle Benachrichtigungen in der Insel:** Alles, was in der Benachrichtigungsleiste steht, sammelt sich jetzt gestapelt in der Insel. Neue Meldungen klappen wie bisher kurz auf und rutschen danach in den Stapel. Kompakt zeigt die Insel das Bild der neuesten Meldung und die Anzahl. Aufgeklappt steht die neueste groß oben, darunter die nächsten als Zeilen mit Uhrzeit („jetzt“, „6 Min.“, „17:53“). Was nicht mehr passt, steht als „+N weitere“ darunter.
 - **Zur Seite wischen löscht:** Eine Benachrichtigung nach **links oder rechts** wischen. Sie folgt dem Finger, und dahinter erscheint ein rotes „Löschen“. Nach gut einem Drittel der Breite oder mit einem schnellen Wisch ist sie weg, auch aus der Android-Leiste, und die nächste rückt nach. Das klappt auch bei neu aufgeklappten Meldungen und bei der Benachrichtigungs-Zeile unter Musik oder Timer. **„Alle löschen“** räumt den ganzen Stapel ab. Antippen öffnet die App.

@@ -119,6 +119,11 @@
                 <Button android:id="@+id/testStack" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Drei auf einmal" android:textAllCaps="false" android:textColor="#FFFFFF" />
                 <Button android:id="@+id/testQuick" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Schnellzugriff" android:textAllCaps="false" android:textColor="#FFFFFF" />
             </LinearLayout>
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
+                <Button android:id="@+id/testNav" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Navigation" android:textAllCaps="false" android:textColor="#FFFFFF" />
+                <Button android:id="@+id/testTrain" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginStart="6dp" android:layout_weight="1" android:background="@drawable/btn" android:text="Bahnfahrt" android:textAllCaps="false" android:textColor="#FFFFFF" />
+            </LinearLayout>
         </LinearLayout>
 
         <TextView
